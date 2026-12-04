@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang='en'>
+<head>
+  <meta charset='utf-8'>
+  <meta name='viewport' content='width=device-width, initial-scale=1'>
+  <title>Attack Surface Scanner</title>
+  <style>
+    :root { color-scheme: light dark; }
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2.5rem auto; padding: 0 1rem; line-height: 1.5; }
+    input { padding: .5rem; width: 60%; }
+    button { padding: .5rem 1rem; }
+    .card { border: 1px solid #8886; border-radius: 8px; padding: .6rem 1rem; margin: .7rem 0; }
+    .sev { font-weight: 700; text-transform: uppercase; font-size: .8rem; }
+    pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; }
+  </style>
+</head>
+<body>
+  <h1>Attack Surface Scanner</h1>
+  <p>Checks a domain's DNS and email security. Passive only: it reads public DNS records and never contacts the domain's servers.</p>
+  <input id='domain' placeholder='example.com'> <button id='go'>Scan</button>
+  <p id='status'></p>
+  <h2 id='result'></h2>
+  <p id='note'></p>
+  <div id='out'></div>
+
+<script>
+const COST = { critical: 25, high: 15, medium: 8, low: 3, info: 0 };
+const ORDER = ['critical', 'high', 'medium', 'low', 'info'];
+const $ = (id) => document.getElementById(id);
+
+function card(f) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  const add = (tag, text, cls) => {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    if (cls) el.className = cls;
+    div.append(el);
+  };
+  add('div', f.severity, 'sev');
+  add('strong', f.title);
+  add('p', f.risk);
+  add('pre', f.fix);
+  add('small', 'Observed on ' + f.target + ': ' + f.evidence);
+  return div;
+}
+
+$('go').onclick = async () => {
+  const domain = $('domain').value;
+  $('out').replaceChildren();
+  $('result').textContent = '';
+  $('note').textContent = '';
+  $('status').textContent = 'Scanning...';
+
+  const names = (await (await fetch('/api/checks')).json()).checks;
+  const findings = [];
+  let done = 0, failed = 0, shown = domain, lastError = '';
+
+  await Promise.all(names.map(async (name) => {
+    try {
+      const r = await fetch('/api/check', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ domain, check: name }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'Check failed');
+      shown = j.domain;
+      findings.push(...j.findings);
+    } catch (e) { failed++; lastError = e.message; }
+    $('status').textContent = 'Scanning... ' + (++done) + '/' + names.length + ' checks done';
+  }));
+
+  if (failed === names.length) { $('status').textContent = lastError; return; }
+
+  findings.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
+  findings.forEach((f) => $('out').append(card(f)));
+
+  const worst = {};
+  for (const f of findings) if (!worst[f.id] || COST[f.severity] > COST[worst[f.id]]) worst[f.id] = f.severity;
+  const score = Math.max(0, 100 - Object.values(worst).reduce((s, sev) => s + COST[sev], 0));
+  const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
+
+  $('status').textContent = '';
+  $('result').textContent = shown + ': grade ' + grade + ' (' + score + '/100)';
+  $('note').textContent = 'Based on DNS and email checks only (2 of 12 planned attack surfaces).'
+    + (failed ? ' ' + failed + ' check(s) failed, so this grade is provisional.' : '');
+};
+
+$('domain').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+</script>
+</body>
+</html>
