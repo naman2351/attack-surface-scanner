@@ -13,20 +13,39 @@
     .sev { font-weight: 700; text-transform: uppercase; font-size: .8rem; }
     pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; }
   </style>
+  <script src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit' async defer></script>
 </head>
 <body>
   <h1>Attack Surface Scanner</h1>
   <p>Checks a domain's DNS and email security. Passive only: it reads public DNS records and never contacts the domain's servers.</p>
   <input id='domain' placeholder='example.com'> <button id='go'>Scan</button>
+  <div id='ts'></div>
   <p id='status'></p>
   <h2 id='result'></h2>
   <p id='note'></p>
+  <p id='share'></p>
   <div id='out'></div>
 
 <script>
-const COST = { critical: 25, high: 15, medium: 8, low: 3, info: 0 };
 const ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 const $ = (id) => document.getElementById(id);
+let widgetId = null;
+
+function setStatus(text) { $('status').textContent = text; }
+
+function clearReport() {
+  $('out').replaceChildren();
+  $('result').textContent = '';
+  $('note').textContent = '';
+  $('share').replaceChildren();
+}
+
+async function api(path, options) {
+  const r = await fetch(path, options);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
 
 function card(f) {
   const div = document.createElement('div');
@@ -45,49 +64,105 @@ function card(f) {
   return div;
 }
 
-$('go').onclick = async () => {
-  const domain = $('domain').value;
-  $('out').replaceChildren();
-  $('result').textContent = '';
-  $('note').textContent = '';
-  $('status').textContent = 'Scanning...';
-
-  const names = (await (await fetch('/api/checks')).json()).checks;
-  const findings = [];
-  let done = 0, failed = 0, shown = domain, lastError = '';
-
-  await Promise.all(names.map(async (name) => {
+function showShare(id) {
+  const link = location.origin + '/r/' + id;
+  const input = document.createElement('input');
+  input.value = link;
+  input.readOnly = true;
+  input.style.width = '65%';
+  const btn = document.createElement('button');
+  btn.textContent = 'Copy link';
+  btn.onclick = async () => {
     try {
-      const r = await fetch('/api/check', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ domain, check: name }),
-      });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || 'Check failed');
-      shown = j.domain;
-      findings.push(...j.findings);
-    } catch (e) { failed++; lastError = e.message; }
-    $('status').textContent = 'Scanning... ' + (++done) + '/' + names.length + ' checks done';
-  }));
+      await navigator.clipboard.writeText(link);
+      btn.textContent = 'Copied';
+    } catch (e) {
+      input.select();
+    }
+  };
+  $('share').replaceChildren('Shareable report: ', input, ' ', btn);
+}
 
-  if (failed === names.length) { $('status').textContent = lastError; return; }
+async function loadReport(id, tries = 0) {
+  let data;
+  try {
+    data = await api('/api/scans/' + id);
+  } catch (e) {
+    setStatus(e.message);
+    return;
+  }
+  if (!data.complete && tries < 30) {
+    setStatus('Scanning ' + data.scan.domain + '... ' + data.done + '/' + data.total + ' checks done');
+    setTimeout(() => loadReport(id, tries + 1), 2000);
+    return;
+  }
+  clearReport();
+  if (!data.complete) {
+    setStatus('This scan did not finish. Please run it again.');
+    return;
+  }
+  setStatus('');
+  data.findings.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
+  data.findings.forEach((f) => $('out').append(card(f)));
+  $('result').textContent = data.scan.domain + ': grade ' + data.grade + ' (' + data.score + '/100)';
+  $('note').textContent = 'Based on DNS and email checks only (' + data.coverage.surfacesChecked + ' of '
+    + data.coverage.surfacesTotal + ' planned attack surfaces).'
+    + (data.failed.length ? ' ' + data.failed.length + ' check(s) failed, so this grade is provisional.' : '');
+  showShare(id);
+}
 
-  findings.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
-  findings.forEach((f) => $('out').append(card(f)));
-
-  const worst = {};
-  for (const f of findings) if (!worst[f.id] || COST[f.severity] > COST[worst[f.id]]) worst[f.id] = f.severity;
-  const score = Math.max(0, 100 - Object.values(worst).reduce((s, sev) => s + COST[sev], 0));
-  const grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 70 ? 'C' : score >= 60 ? 'D' : 'F';
-
-  $('status').textContent = '';
-  $('result').textContent = shown + ': grade ' + grade + ' (' + score + '/100)';
-  $('note').textContent = 'Based on DNS and email checks only (2 of 12 planned attack surfaces).'
-    + (failed ? ' ' + failed + ' check(s) failed, so this grade is provisional.' : '');
+$('go').onclick = async () => {
+  clearReport();
+  const token = window.turnstile && widgetId !== null ? turnstile.getResponse(widgetId) : '';
+  if (!token) {
+    setStatus('Please wait for the bot check to finish, then press Scan again.');
+    return;
+  }
+  setStatus('Starting scan...');
+  try {
+    const scan = await api('/api/scans', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ domain: $('domain').value, token }),
+    });
+    let done = 0;
+    await Promise.all(scan.checks.map(async (name) => {
+      try {
+        await api('/api/scans/' + scan.scanId + '/checks/' + name, { method: 'POST' });
+      } catch (e) {
+        console.error(e);
+      }
+      setStatus('Scanning ' + scan.domain + '... ' + (++done) + '/' + scan.checks.length + ' checks done');
+    }));
+    history.pushState(null, '', '/r/' + scan.scanId);
+    await loadReport(scan.scanId);
+  } catch (e) {
+    setStatus(e.message);
+  } finally {
+    if (window.turnstile && widgetId !== null) turnstile.reset(widgetId);
+  }
 };
 
-$('domain').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('go').click(); });
+$('domain').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') $('go').click();
+});
+
+async function init() {
+  const parts = location.pathname.split('/').filter(Boolean);
+  if (parts[0] === 'r' && parts[1]) loadReport(parts[1]);
+  try {
+    const cfg = await api('/api/config');
+    for (let i = 0; i < 100 && !window.turnstile; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!window.turnstile) throw new Error('The bot check could not load. Refresh the page.');
+    widgetId = turnstile.render('#ts', { sitekey: cfg.siteKey });
+  } catch (e) {
+    setStatus(e.message);
+  }
+}
+
+init();
 </script>
 </body>
 </html>

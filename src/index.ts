@@ -1,7 +1,19 @@
 import { makeDoh } from './dns';
-import type { Doh } from './dns';
 import { checks } from './checks';
+import type { Finding } from './checks';
 import { KB } from './kb';
+import { score } from './score';
+import { normalizeDomain, findApex, verifyTurnstile, hashIp } from './security';
+
+export interface Env {
+  DB: D1Database;
+  TURNSTILE_SECRET: string;
+  TURNSTILE_SITEKEY: string;
+  IP_SALT: string;
+  HOURLY_LIMIT?: string;
+  DAILY_LIMIT?: string;
+  GLOBAL_DAILY_LIMIT?: string;
+}
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -9,66 +21,154 @@ const json = (data: unknown, status = 200) =>
     headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
   });
 
-const BLOCKED = ['.local', '.localhost', '.internal', '.lan', '.home', '.corp', '.intranet', '.test', '.invalid', '.example', '.onion', '.arpa'];
-const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-const TLD = /^[a-z][a-z0-9-]{1,62}$/;
+const ID_RE = /^[0-9a-f-]{36}$/;
+const HOUR = 3600000;
+const DAY = 86400000;
+const STALE_MS = 60000;
 
-function normalizeDomain(input: string): string | null {
-  let raw = input.trim().toLowerCase();
-  if (raw.endsWith('.')) raw = raw.slice(0, -1);
-  if (!raw || raw.length > 253) return null;
-  let u: URL;
-  try {
-    u = new URL('http://' + raw);
-  } catch {
-    return null;
+const limit = (value: string | undefined, fallback: number) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+const withKb = (f: Finding) => ({ ...f, ...(KB[f.id] ?? { title: 'Finding', risk: '', fix: '' }) });
+
+async function createScan(req: Request, env: Env): Promise<Response> {
+  if (!env.TURNSTILE_SECRET || !env.IP_SALT) return json({ error: 'The server is not configured yet.' }, 500);
+
+  const body = (await req.json().catch(() => null)) as { domain?: string; token?: string } | null;
+  const host = normalizeDomain(String(body?.domain ?? ''));
+  if (!host) return json({ error: 'Enter a domain like example.com' }, 400);
+
+  const ip = req.headers.get('cf-connecting-ip') ?? 'unknown';
+  const human = await verifyTurnstile(env.TURNSTILE_SECRET, String(body?.token ?? ''), ip);
+  if (!human) return json({ error: 'The bot check failed. Please try again.' }, 403);
+
+  const now = Date.now();
+  const ipHash = await hashIp(ip, env.IP_SALT);
+
+  const perIp = await env.DB
+    .prepare('SELECT COALESCE(SUM(created_at > ?), 0) AS hour, COUNT(*) AS day FROM scans WHERE ip_hash = ? AND created_at > ?')
+    .bind(now - HOUR, ipHash, now - DAY)
+    .first<{ hour: number; day: number }>();
+  if ((perIp?.hour ?? 0) >= limit(env.HOURLY_LIMIT, 10) || (perIp?.day ?? 0) >= limit(env.DAILY_LIMIT, 30)) {
+    return json({ error: 'You have reached the scan limit. Please try again later.' }, 429);
   }
-  if (u.pathname !== '/' || u.search || u.hash || u.username || u.password || u.port) return null;
-  const host = u.hostname;
-  const labels = host.split('.');
-  if (labels.length < 2 || labels.length > 10) return null;
-  if (!labels.slice(0, -1).every((l) => LABEL.test(l)) || !TLD.test(labels[labels.length - 1])) return null;
-  if (BLOCKED.some((s) => host.endsWith(s))) return null;
-  return host;
+
+  const all = await env.DB
+    .prepare('SELECT COUNT(*) AS n FROM scans WHERE created_at > ?')
+    .bind(now - DAY)
+    .first<{ n: number }>();
+  if ((all?.n ?? 0) >= limit(env.GLOBAL_DAILY_LIMIT, 500)) {
+    return json({ error: 'Daily scan capacity reached. Please try again tomorrow.' }, 503);
+  }
+
+  const domain = await findApex(makeDoh(), host);
+  if (!domain) return json({ error: 'We could not find DNS records for that domain.' }, 400);
+
+  const scanId = crypto.randomUUID();
+  await env.DB
+    .prepare('INSERT INTO scans (id, domain, ip_hash, created_at) VALUES (?, ?, ?, ?)')
+    .bind(scanId, domain, ipHash, now)
+    .run();
+  return json({ scanId, domain, checks: Object.keys(checks) }, 201);
 }
 
-async function findApex(doh: Doh, host: string): Promise<string | null> {
-  const labels = host.split('.');
-  for (let i = 0; i <= labels.length - 2 && i < 4; i++) {
-    const candidate = labels.slice(i).join('.');
-    if ((await doh(candidate, 'NS')).some((a) => a.type === 2)) return candidate;
+async function runCheck(env: Env, scanId: string, name: string): Promise<Response> {
+  if (!ID_RE.test(scanId) || !Object.hasOwn(checks, name)) return json({ error: 'Not found' }, 404);
+
+  const scan = await env.DB
+    .prepare('SELECT domain FROM scans WHERE id = ?')
+    .bind(scanId)
+    .first<{ domain: string }>();
+  if (!scan) return json({ error: 'Not found' }, 404);
+
+  const claim = await env.DB
+    .prepare("INSERT OR IGNORE INTO check_results (scan_id, check_id, status, created_at) VALUES (?, ?, 'running', ?)")
+    .bind(scanId, name, Date.now())
+    .run();
+  if (claim.meta.changes === 0) return json({ status: 'already_run' });
+
+  let findings: Finding[] = [];
+  let error: string | null = null;
+  try {
+    findings = await checks[name](scan.domain, makeDoh());
+  } catch (e) {
+    error = e instanceof Error ? e.message.slice(0, 200) : 'unknown error';
+    console.error('check failed', name, error);
   }
-  return null;
+
+  await env.DB
+    .prepare('UPDATE check_results SET status = ?, findings = ?, error = ? WHERE scan_id = ? AND check_id = ?')
+    .bind(error ? 'error' : 'ok', JSON.stringify(findings), error, scanId, name)
+    .run();
+  return json({ status: error ? 'error' : 'ok' });
+}
+
+async function getScan(env: Env, scanId: string): Promise<Response> {
+  if (!ID_RE.test(scanId)) return json({ error: 'Report not found' }, 404);
+
+  const scan = await env.DB
+    .prepare('SELECT id, domain, created_at FROM scans WHERE id = ?')
+    .bind(scanId)
+    .first<{ id: string; domain: string; created_at: number }>();
+  if (!scan) return json({ error: 'Report not found' }, 404);
+
+  const { results } = await env.DB
+    .prepare('SELECT check_id, status, findings, created_at FROM check_results WHERE scan_id = ?')
+    .bind(scanId)
+    .all<{ check_id: string; status: string; findings: string | null; created_at: number }>();
+
+  const total = Object.keys(checks).length;
+  const now = Date.now();
+  const findings: Finding[] = [];
+  const failed: string[] = [];
+  let done = 0;
+
+  for (const r of results) {
+    if (r.status === 'ok') {
+      done++;
+      findings.push(...(JSON.parse(r.findings ?? '[]') as Finding[]));
+    } else if (r.status === 'error' || (r.status === 'running' && now - r.created_at > STALE_MS)) {
+      done++;
+      failed.push(r.check_id);
+    }
+  }
+
+  const complete = done >= total;
+  return json({
+    scan: { id: scan.id, domain: scan.domain, createdAt: scan.created_at },
+    complete,
+    done,
+    total,
+    failed,
+    ...(complete ? score(findings) : {}),
+    findings: findings.map(withKb),
+    coverage: { surfacesChecked: 2, surfacesTotal: 12 },
+  });
 }
 
 export default {
-  async fetch(req: Request): Promise<Response> {
+  async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-
-    if (url.pathname === '/api/checks' && req.method === 'GET') {
-      return json({ checks: Object.keys(checks) });
-    }
-
-    if (url.pathname === '/api/check' && req.method === 'POST') {
-      const body = (await req.json().catch(() => null)) as { domain?: string; check?: string } | null;
-      const host = normalizeDomain(String(body?.domain ?? ''));
-      const run = Object.hasOwn(checks, String(body?.check)) ? checks[String(body?.check)] : undefined;
-      if (!host) return json({ error: 'Enter a domain like example.com' }, 400);
-      if (!run) return json({ error: 'Unknown check' }, 400);
-
-      try {
-        const doh = makeDoh();
-        const domain = await findApex(doh, host);
-        if (!domain) return json({ error: 'We could not find DNS records for that domain.' }, 400);
-        const findings = await run(domain, doh);
-        const fallback = { title: 'Finding', risk: '', fix: '' };
-        return json({ domain, findings: findings.map((x) => ({ ...x, ...(KB[x.id] ?? fallback) })) });
-      } catch (e) {
-        console.error('check failed', e instanceof Error ? e.message : e);
-        return json({ error: 'The lookup failed. Please try again.' }, 502);
+    const parts = url.pathname.split('/').filter(Boolean);
+    try {
+      if (url.pathname === '/api/config' && req.method === 'GET') {
+        return json({ siteKey: env.TURNSTILE_SITEKEY });
       }
+      if (url.pathname === '/api/scans' && req.method === 'POST') {
+        return await createScan(req, env);
+      }
+      if (parts[0] === 'api' && parts[1] === 'scans' && parts.length === 3 && req.method === 'GET') {
+        return await getScan(env, parts[2]);
+      }
+      if (parts[0] === 'api' && parts[1] === 'scans' && parts[3] === 'checks' && parts.length === 5 && req.method === 'POST') {
+        return await runCheck(env, parts[2], parts[4]);
+      }
+    } catch (e) {
+      console.error('request failed', e instanceof Error ? e.message : e);
+      return json({ error: 'Something went wrong. Please try again.' }, 502);
     }
-
     return json({ error: 'Not found' }, 404);
   },
 };
