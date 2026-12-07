@@ -34,7 +34,10 @@ const limit = (value: string | undefined, fallback: number) => {
 const withKb = (f: Finding) => ({ ...f, ...(KB[f.id] ?? { title: 'Finding', risk: '', fix: '' }) });
 
 async function createScan(req: Request, env: Env): Promise<Response> {
-  if (!env.TURNSTILE_SECRET || !env.IP_SALT) return json({ error: 'The server is not configured yet.' }, 500);
+    if (!env.TURNSTILE_SECRET || !env.IP_SALT) {
+    console.error('missing config', { turnstileSecret: !!env.TURNSTILE_SECRET, ipSalt: !!env.IP_SALT, db: !!env.DB });
+    return json({ error: 'The server is not configured yet.' }, 500);
+  }
 
   const body = (await req.json().catch(() => null)) as { domain?: string; token?: string } | null;
   const host = normalizeDomain(String(body?.domain ?? ''));
