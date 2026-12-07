@@ -1,9 +1,10 @@
+import { tlsBasics, webHeaders, webExposure } from './web';
 import { hasMx, txtValues } from './dns';
 import type { Doh } from './dns';
 
 export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export interface Finding { id: string; severity: Severity; target: string; evidence: string }
-type Check = (domain: string, doh: Doh) => Promise<Finding[]>;
+export type Check = (domain: string, doh: Doh) => Promise<Finding[]>;
 
 const f = (id: string, severity: Severity, target: string, evidence = ''): Finding =>
   ({ id, severity, target, evidence });
@@ -126,4 +127,7 @@ export const checks: Record<string, Check> = {
   'email-spf': spf,
   'email-dmarc': dmarc,
   'email-dkim': dkim,
+  'web-tls': tlsBasics,
+  'web-headers': webHeaders,
+  'web-exposure': webExposure,
 };

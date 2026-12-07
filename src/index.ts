@@ -2,6 +2,7 @@ import { makeDoh } from './dns';
 import { checks } from './checks';
 import type { Finding } from './checks';
 import { KB } from './kb';
+import { KB_WEB } from './kb-web';
 import { score } from './score';
 import { normalizeDomain, findApex, verifyTurnstile, hashIp } from './security';
 
@@ -10,6 +11,7 @@ export interface Env {
   TURNSTILE_SECRET: string;
   TURNSTILE_SITEKEY: string;
   IP_SALT: string;
+  OPTOUT_DOMAINS?: string;
   HOURLY_LIMIT?: string;
   DAILY_LIMIT?: string;
   GLOBAL_DAILY_LIMIT?: string;
@@ -25,23 +27,36 @@ const ID_RE = /^[0-9a-f-]{36}$/;
 const HOUR = 3600000;
 const DAY = 86400000;
 const STALE_MS = 60000;
+const RETENTION_DAYS = 30;
+
+const ALL_KB: Record<string, { title: string; risk: string; fix: string }> = { ...KB, ...KB_WEB };
+const FALLBACK = { title: 'Finding', risk: '', fix: '' };
+const withKb = (f: Finding) => ({ ...f, ...(ALL_KB[f.id] ?? FALLBACK) });
 
 const limit = (value: string | undefined, fallback: number) => {
   const n = Number(value);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 
-const withKb = (f: Finding) => ({ ...f, ...(KB[f.id] ?? { title: 'Finding', risk: '', fix: '' }) });
+const optedOut = (domain: string, list: string | undefined) =>
+  (list ?? '')
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean)
+    .some((d) => domain === d || domain.endsWith('.' + d));
 
 async function createScan(req: Request, env: Env): Promise<Response> {
-    if (!env.TURNSTILE_SECRET || !env.IP_SALT) {
+  if (!env.TURNSTILE_SECRET || !env.IP_SALT) {
     console.error('missing config', { turnstileSecret: !!env.TURNSTILE_SECRET, ipSalt: !!env.IP_SALT, db: !!env.DB });
     return json({ error: 'The server is not configured yet.' }, 500);
   }
 
-  const body = (await req.json().catch(() => null)) as { domain?: string; token?: string } | null;
+  const body = (await req.json().catch(() => null)) as { domain?: string; token?: string; authorized?: boolean } | null;
   const host = normalizeDomain(String(body?.domain ?? ''));
   if (!host) return json({ error: 'Enter a domain like example.com' }, 400);
+  if (body?.authorized !== true) {
+    return json({ error: 'Please confirm that you own this domain or have permission to scan it.' }, 400);
+  }
 
   const ip = req.headers.get('cf-connecting-ip') ?? 'unknown';
   const human = await verifyTurnstile(env.TURNSTILE_SECRET, String(body?.token ?? ''), ip);
@@ -68,6 +83,9 @@ async function createScan(req: Request, env: Env): Promise<Response> {
 
   const domain = await findApex(makeDoh(), host);
   if (!domain) return json({ error: 'We could not find DNS records for that domain.' }, 400);
+  if (optedOut(host, env.OPTOUT_DOMAINS) || optedOut(domain, env.OPTOUT_DOMAINS)) {
+    return json({ error: 'This domain has asked not to be scanned.' }, 403);
+  }
 
   const scanId = crypto.randomUUID();
   await env.DB
@@ -147,8 +165,16 @@ async function getScan(env: Env, scanId: string): Promise<Response> {
     failed,
     ...(complete ? score(findings) : {}),
     findings: findings.map(withKb),
-    coverage: { surfacesChecked: 2, surfacesTotal: 12 },
+    coverage: { surfacesChecked: 4, surfacesTotal: 12 },
   });
+}
+
+async function cleanup(env: Env): Promise<void> {
+  const cutoff = Date.now() - RETENTION_DAYS * DAY;
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM check_results WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)').bind(cutoff),
+    env.DB.prepare('DELETE FROM scans WHERE created_at < ?').bind(cutoff),
+  ]);
 }
 
 export default {
@@ -173,5 +199,9 @@ export default {
       return json({ error: 'Something went wrong. Please try again.' }, 502);
     }
     return json({ error: 'Not found' }, 404);
+  },
+
+  async scheduled(_event: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }) {
+    ctx.waitUntil(cleanup(env));
   },
 };

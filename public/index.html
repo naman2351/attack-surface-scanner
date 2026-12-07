@@ -7,7 +7,7 @@
   <style>
     :root { color-scheme: light dark; }
     body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2.5rem auto; padding: 0 1rem; line-height: 1.5; }
-    input { padding: .5rem; width: 60%; }
+    input[type=text] { padding: .5rem; width: 60%; }
     button { padding: .5rem 1rem; }
     .card { border: 1px solid #8886; border-radius: 8px; padding: .6rem 1rem; margin: .7rem 0; }
     .sev { font-weight: 700; text-transform: uppercase; font-size: .8rem; }
@@ -17,8 +17,10 @@
 </head>
 <body>
   <h1>Attack Surface Scanner</h1>
-  <p>Checks a domain's DNS and email security. Passive only: it reads public DNS records and never contacts the domain's servers.</p>
-  <input id='domain' placeholder='example.com'> <button id='go'>Scan</button>
+  <p>Checks a domain's DNS, email and website security and explains each problem in plain English.</p>
+  <p><small>DNS and email checks read public DNS records. Website checks request the homepage and a short list of well-known file paths, once per scan, with a clear user-agent. Domain owners can opt out by emailing work@gmail.com.</small></p>
+  <input type='text' id='domain' placeholder='example.com'> <button id='go'>Scan</button>
+  <p><label><input type='checkbox' id='auth'> I own this domain or have permission to scan it.</label></p>
   <div id='ts'></div>
   <p id='status'></p>
   <h2 id='result'></h2>
@@ -67,6 +69,7 @@ function card(f) {
 function showShare(id) {
   const link = location.origin + '/r/' + id;
   const input = document.createElement('input');
+  input.type = 'text';
   input.value = link;
   input.readOnly = true;
   input.style.width = '65%';
@@ -91,7 +94,7 @@ async function loadReport(id, tries = 0) {
     setStatus(e.message);
     return;
   }
-  if (!data.complete && tries < 30) {
+  if (!data.complete && tries < 45) {
     setStatus('Scanning ' + data.scan.domain + '... ' + data.done + '/' + data.total + ' checks done');
     setTimeout(() => loadReport(id, tries + 1), 2000);
     return;
@@ -105,7 +108,7 @@ async function loadReport(id, tries = 0) {
   data.findings.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
   data.findings.forEach((f) => $('out').append(card(f)));
   $('result').textContent = data.scan.domain + ': grade ' + data.grade + ' (' + data.score + '/100)';
-  $('note').textContent = 'Based on DNS and email checks only (' + data.coverage.surfacesChecked + ' of '
+  $('note').textContent = 'Based on DNS, email and basic website checks (' + data.coverage.surfacesChecked + ' of '
     + data.coverage.surfacesTotal + ' planned attack surfaces).'
     + (data.failed.length ? ' ' + data.failed.length + ' check(s) failed, so this grade is provisional.' : '');
   showShare(id);
@@ -113,6 +116,10 @@ async function loadReport(id, tries = 0) {
 
 $('go').onclick = async () => {
   clearReport();
+  if (!$('auth').checked) {
+    setStatus('Please confirm that you own this domain or have permission to scan it.');
+    return;
+  }
   const token = window.turnstile && widgetId !== null ? turnstile.getResponse(widgetId) : '';
   if (!token) {
     setStatus('Please wait for the bot check to finish, then press Scan again.');
@@ -123,7 +130,7 @@ $('go').onclick = async () => {
     const scan = await api('/api/scans', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ domain: $('domain').value, token }),
+      body: JSON.stringify({ domain: $('domain').value, token, authorized: $('auth').checked }),
     });
     let done = 0;
     await Promise.all(scan.checks.map(async (name) => {
