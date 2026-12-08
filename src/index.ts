@@ -4,6 +4,10 @@ import type { Finding } from './checks';
 import { KB } from './kb';
 import { KB_WEB } from './kb-web';
 import { score } from './score';
+import { QUESTIONS } from './questionnaire';
+import type { Answer } from './questionnaire';
+import { buildReport } from './report';
+import { REGULATORY_NOTES, FRAMEWORK_NOTE } from './frameworks';
 import { normalizeDomain, findApex, verifyTurnstile, hashIp } from './security';
 
 export interface Env {
@@ -28,6 +32,7 @@ const HOUR = 3600000;
 const DAY = 86400000;
 const STALE_MS = 60000;
 const RETENTION_DAYS = 30;
+const MAX_BODY = 10000;
 
 const ALL_KB: Record<string, { title: string; risk: string; fix: string }> = { ...KB, ...KB_WEB };
 const FALLBACK = { title: 'Finding', risk: '', fix: '' };
@@ -126,6 +131,27 @@ async function runCheck(env: Env, scanId: string, name: string): Promise<Respons
   return json({ status: error ? 'error' : 'ok' });
 }
 
+async function saveQuestionnaire(req: Request, env: Env, scanId: string): Promise<Response> {
+  if (!ID_RE.test(scanId)) return json({ error: 'Not found' }, 404);
+  if (Number(req.headers.get('content-length') ?? 0) > MAX_BODY) return json({ error: 'Request too large' }, 413);
+
+  const scan = await env.DB.prepare('SELECT id FROM scans WHERE id = ?').bind(scanId).first();
+  if (!scan) return json({ error: 'Not found' }, 404);
+
+  const body = (await req.json().catch(() => null)) as { answers?: Record<string, string> } | null;
+  const clean: Record<string, Answer> = {};
+  for (const q of QUESTIONS) {
+    const value = body?.answers?.[q.id];
+    if (value === 'yes' || value === 'no' || value === 'unsure') clean[q.id] = value;
+  }
+
+  await env.DB
+    .prepare('INSERT OR REPLACE INTO questionnaires (scan_id, answers, updated_at) VALUES (?, ?, ?)')
+    .bind(scanId, JSON.stringify(clean), Date.now())
+    .run();
+  return json({ saved: Object.keys(clean).length });
+}
+
 async function getScan(env: Env, scanId: string): Promise<Response> {
   if (!ID_RE.test(scanId)) return json({ error: 'Report not found' }, 404);
 
@@ -156,15 +182,31 @@ async function getScan(env: Env, scanId: string): Promise<Response> {
     }
   }
 
-  const complete = done >= total;
+  const header = { id: scan.id, domain: scan.domain, createdAt: scan.created_at };
+  if (done < total) return json({ scan: header, complete: false, done, total, failed });
+
+  const explained = findings.map(withKb);
+  const result = score(findings);
+  const row = await env.DB
+    .prepare('SELECT answers FROM questionnaires WHERE scan_id = ?')
+    .bind(scanId)
+    .first<{ answers: string }>();
+  const answers = row ? (JSON.parse(row.answers) as Record<string, Answer>) : null;
+  const report = buildReport({ domain: scan.domain, findings: explained, failed, answers, result });
+
   return json({
-    scan: { id: scan.id, domain: scan.domain, createdAt: scan.created_at },
-    complete,
+    scan: header,
+    complete: true,
     done,
     total,
     failed,
-    ...(complete ? score(findings) : {}),
-    findings: findings.map(withKb),
+    ...result,
+    findings: explained,
+    answers,
+    questions: QUESTIONS.map((q) => ({ id: q.id, text: q.text })),
+    ...report,
+    regulatory: REGULATORY_NOTES,
+    frameworkNote: FRAMEWORK_NOTE,
     coverage: { surfacesChecked: 4, surfacesTotal: 12 },
   });
 }
@@ -173,6 +215,7 @@ async function cleanup(env: Env): Promise<void> {
   const cutoff = Date.now() - RETENTION_DAYS * DAY;
   await env.DB.batch([
     env.DB.prepare('DELETE FROM check_results WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)').bind(cutoff),
+    env.DB.prepare('DELETE FROM questionnaires WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)').bind(cutoff),
     env.DB.prepare('DELETE FROM scans WHERE created_at < ?').bind(cutoff),
   ]);
 }
@@ -193,6 +236,9 @@ export default {
       }
       if (parts[0] === 'api' && parts[1] === 'scans' && parts[3] === 'checks' && parts.length === 5 && req.method === 'POST') {
         return await runCheck(env, parts[2], parts[4]);
+      }
+      if (parts[0] === 'api' && parts[1] === 'scans' && parts[3] === 'questionnaire' && parts.length === 4 && req.method === 'PUT') {
+        return await saveQuestionnaire(req, env, parts[2]);
       }
     } catch (e) {
       console.error('request failed', e instanceof Error ? e.message : e);

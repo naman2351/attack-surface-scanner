@@ -1,0 +1,145 @@
+export type Answer = 'yes' | 'no' | 'unsure';
+
+export interface Question {
+  id: string;
+  text: string;
+  gap: string;
+  severity: 'high' | 'medium' | 'low';
+  effort: 'quick' | 'moderate' | 'project';
+  risk: string;
+  fix: string;
+  cis: string[];
+}
+
+export const QUESTIONS: Question[] = [
+  {
+    id: 'mfa_email',
+    text: `Is multi-factor authentication (MFA) switched on for every staff email account?`,
+    gap: `MFA is not enforced on every email account`,
+    severity: 'high',
+    effort: 'quick',
+    risk: `A stolen or guessed password is enough to read email, reset other accounts and send fraud messages as your business.`,
+    fix: `Turn on enforced MFA in your email admin console (Google Workspace: 2-Step Verification; Microsoft 365: security defaults or Conditional Access), then check that every user has enrolled.`,
+    cis: ['6.3'],
+  },
+  {
+    id: 'mfa_admin',
+    text: `Do all administrator accounts use MFA, and are they separate from the accounts people use every day?`,
+    gap: `Admin accounts lack MFA or are shared with daily-use accounts`,
+    severity: 'high',
+    effort: 'quick',
+    risk: `An attacker who takes over an admin account controls everything: users, data and security settings.`,
+    fix: `Create dedicated admin accounts used only for admin tasks, protect them with MFA (a hardware key or authenticator app rather than SMS where possible), and remove admin rights from daily accounts.`,
+    cis: ['6.5', '5.4'],
+  },
+  {
+    id: 'remote_access',
+    text: `Is remote access to internal systems (for example Remote Desktop) only possible through a VPN or similar secure gateway with MFA?`,
+    gap: `Remote access is not protected by a VPN or MFA`,
+    severity: 'high',
+    effort: 'project',
+    risk: `Remote Desktop and similar services exposed directly to the internet are a leading way ransomware gangs get in.`,
+    fix: `Close direct remote-access ports on your router or firewall, put access behind a VPN or zero-trust gateway, and require MFA for every remote session.`,
+    cis: ['6.4'],
+  },
+  {
+    id: 'backups',
+    text: `Are important files and systems backed up automatically at least weekly?`,
+    gap: `Backups are not automatic and regular`,
+    severity: 'high',
+    effort: 'moderate',
+    risk: `Without recent backups, ransomware, a failed disk or an accidental deletion can mean permanent loss of business data.`,
+    fix: `Set up automatic backups of key files and systems, using a cloud backup service or your provider's built-in backup. Run them at least weekly, and daily for critical data.`,
+    cis: ['11.2'],
+  },
+  {
+    id: 'backup_test',
+    text: `Have you tested restoring from a backup in the last 12 months?`,
+    gap: `Backup restores have not been tested`,
+    severity: 'medium',
+    effort: 'moderate',
+    risk: `Backups that have never been restored often turn out to be incomplete or corrupt when they are needed most.`,
+    fix: `Restore a sample of files and one full system to a test location, note how long it took, write the steps down, and repeat every year.`,
+    cis: ['11.1'],
+  },
+  {
+    id: 'offline_backup',
+    text: `Is at least one backup copy kept offline, or in a separate account that normal staff logins cannot change?`,
+    gap: `No backup copy is isolated from the main network`,
+    severity: 'medium',
+    effort: 'moderate',
+    risk: `Ransomware deliberately looks for and encrypts connected backups, so an isolated copy is often the only one that survives.`,
+    fix: `Keep one copy offline or in a separate cloud account with its own credentials and MFA, and turn on immutable or versioned storage if your backup service offers it.`,
+    cis: ['11.4'],
+  },
+  {
+    id: 'patching',
+    text: `Are operating systems and key applications set to update automatically?`,
+    gap: `Updates are not applied automatically`,
+    severity: 'high',
+    effort: 'quick',
+    risk: `Attackers routinely exploit known flaws that already have fixes. Delayed updates leave those doors open.`,
+    fix: `Turn on automatic updates for Windows or macOS, browsers and office software, and include phones and laptops that rarely connect to the office.`,
+    cis: ['7.3', '7.4'],
+  },
+  {
+    id: 'disk_encryption',
+    text: `Are laptops and phones encrypted (BitLocker, FileVault or built-in device encryption)?`,
+    gap: `Laptops and phones are not encrypted`,
+    severity: 'medium',
+    effort: 'quick',
+    risk: `A lost or stolen device exposes everything on it, including saved passwords and customer data, to whoever picks it up.`,
+    fix: `Enable BitLocker on Windows, FileVault on macOS, or the built-in encryption on phones, and store the recovery keys somewhere safe other than the device itself.`,
+    cis: ['3.6'],
+  },
+  {
+    id: 'password_manager',
+    text: `Do staff use a password manager, with a different password for every account?`,
+    gap: `Passwords are reused or kept without a password manager`,
+    severity: 'medium',
+    effort: 'quick',
+    risk: `When one reused password leaks in a breach, attackers try it on email, banking and business tools.`,
+    fix: `Roll out a business password manager, require unique passwords, and use its breach alerts to retire passwords that have leaked.`,
+    cis: ['5.2'],
+  },
+  {
+    id: 'offboarding',
+    text: `When someone leaves, are their accounts and access removed on the same day?`,
+    gap: `Leavers keep access after they go`,
+    severity: 'medium',
+    effort: 'moderate',
+    risk: `Former staff, and anyone who obtains their credentials, can still reach email, files and systems.`,
+    fix: `Keep a checklist of every account and system, give one person ownership of running it on the day someone leaves, and review for forgotten or unused accounts every quarter.`,
+    cis: ['6.2', '5.3'],
+  },
+  {
+    id: 'incident_plan',
+    text: `Is there a written plan, with named contacts, for what to do in a security incident such as ransomware or a hacked email account?`,
+    gap: `No written incident response plan`,
+    severity: 'medium',
+    effort: 'moderate',
+    risk: `Without a plan, the first hours of an incident are spent deciding who to call, and mistakes in those hours make everything worse.`,
+    fix: `Write a one-page plan: who leads, who to call (IT provider, insurer, lawyer, bank), how to isolate affected devices, and where backups are kept. Print it, because email may be down.`,
+    cis: ['17.1', '17.2'],
+  },
+  {
+    id: 'training',
+    text: `Have staff had security awareness training, including how to spot phishing, in the last 12 months?`,
+    gap: `Staff have not had recent security awareness training`,
+    severity: 'medium',
+    effort: 'moderate',
+    risk: `Most attacks on small businesses start with a convincing email or phone call. Untrained staff are the easiest way in.`,
+    fix: `Run a short yearly training session, add brief refreshers during the year, and make it easy for staff to report suspicious messages without blame.`,
+    cis: ['14.1', '14.2'],
+  },
+  {
+    id: 'antimalware',
+    text: `Is anti-malware software running and updating automatically on every computer?`,
+    gap: `Anti-malware is missing or not updating on some computers`,
+    severity: 'medium',
+    effort: 'quick',
+    risk: `Without active protection, common malware and ransomware can run unchecked on a device.`,
+    fix: `Use the built-in protection (Microsoft Defender on Windows) or a business endpoint product, confirm real-time protection and automatic updates are on, and check the status of every machine.`,
+    cis: ['10.1', '10.2'],
+  },
+];

@@ -6,41 +6,71 @@
   <title>Attack Surface Scanner</title>
   <style>
     :root { color-scheme: light dark; }
-    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2.5rem auto; padding: 0 1rem; line-height: 1.5; }
+    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2.5rem auto; padding: 0 1rem; line-height: 1.5; }
     input[type=text] { padding: .5rem; width: 60%; }
-    button { padding: .5rem 1rem; }
-    .card { border: 1px solid #8886; border-radius: 8px; padding: .6rem 1rem; margin: .7rem 0; }
+    button { padding: .5rem 1rem; margin: .25rem .25rem .25rem 0; }
+    .card { border: 1px solid #8886; border-radius: 8px; padding: .6rem 1rem; margin: .7rem 0; break-inside: avoid; }
+    .tags { margin-bottom: .25rem; }
+    .tag { font-size: .75rem; border: 1px solid #8886; border-radius: 10px; padding: 0 .5rem; margin-left: .4rem; }
     .sev { font-weight: 700; text-transform: uppercase; font-size: .8rem; }
+    .sev-critical { color: #d93025; }
+    .sev-high { color: #e8710a; }
+    .sev-medium { color: #b08900; }
+    .sev-low { color: #1a73e8; }
+    .muted { opacity: .7; }
     pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; }
+    .row { display: flex; align-items: center; gap: .75rem; margin: .4rem 0; }
+    .row .name { width: 9rem; }
+    .row .grade { width: 9rem; }
+    .bar { flex: 1; height: .7rem; background: #8883; border-radius: 6px; overflow: hidden; }
+    .fill { height: 100%; background: #1a73e8; }
+    .scroll { overflow-x: auto; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #8884; }
+    .status-pass { font-weight: 700; color: #1e8e3e; }
+    .status-gap { font-weight: 700; color: #d93025; }
+    .status-unknown { font-weight: 700; opacity: .7; }
+    fieldset { border: 1px solid #8886; border-radius: 8px; margin: .6rem 0; }
+    legend { padding: 0 .4rem; }
+    fieldset label { margin-right: 1rem; }
+    .title { margin-bottom: 0; }
+    @media print {
+      :root { color-scheme: light; }
+      body { background: #fff; color: #000; max-width: none; margin: 0; }
+      .noprint, #top, #status { display: none !important; }
+      h2 { break-after: avoid; }
+    }
   </style>
   <script src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit' async defer></script>
 </head>
 <body>
-  <h1>Attack Surface Scanner</h1>
-  <p>Checks a domain's DNS, email and website security and explains each problem in plain English.</p>
-  <p><small>DNS and email checks read public DNS records. Website checks request the homepage and a short list of well-known file paths, once per scan, with a clear user-agent. Domain owners can opt out by emailing work@gmail.com.</small></p>
-  <input type='text' id='domain' placeholder='example.com'> <button id='go'>Scan</button>
-  <p><label><input type='checkbox' id='auth'> I own this domain or have permission to scan it.</label></p>
-  <div id='ts'></div>
+  <div id='top'>
+    <h1>Attack Surface Scanner</h1>
+    <p>Checks a domain's DNS, email and website security and explains each problem in plain English.</p>
+    <p><small>DNS and email checks read public DNS records. Website checks request the homepage and a short list of well-known file paths, once per scan, with a clear user-agent. Domain owners can opt out by emailing work@gmail.com</small></p>
+    <input type='text' id='domain' placeholder='example.com'> <button id='go'>Scan</button>
+    <p><label><input type='checkbox' id='auth'> I own this domain or have permission to scan it.</label></p>
+    <div id='ts'></div>
+  </div>
   <p id='status'></p>
-  <h2 id='result'></h2>
-  <p id='note'></p>
-  <p id='share'></p>
-  <div id='out'></div>
+  <div id='report'></div>
 
 <script>
 const ORDER = ['critical', 'high', 'medium', 'low', 'info'];
+const EFFORT = { quick: 'Quick fix', moderate: 'Some effort', project: 'Larger project' };
+const STATUS = { pass: 'In place', gap: 'Gap', unknown: 'Unknown' };
+const GROUPS = [[30, 'First 30 days'], [60, 'Days 31 to 60'], [90, 'Days 61 to 90']];
 const $ = (id) => document.getElementById(id);
 let widgetId = null;
 
-function setStatus(text) { $('status').textContent = text; }
-
-function clearReport() {
-  $('out').replaceChildren();
-  $('result').textContent = '';
-  $('note').textContent = '';
-  $('share').replaceChildren();
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
 }
+
+function setStatus(text) { $('status').textContent = text; }
 
 async function api(path, options) {
   const r = await fetch(path, options);
@@ -49,41 +79,192 @@ async function api(path, options) {
   return j;
 }
 
-function card(f) {
-  const div = document.createElement('div');
-  div.className = 'card';
-  const add = (tag, text, cls) => {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    if (cls) el.className = cls;
-    div.append(el);
-  };
-  add('div', f.severity, 'sev');
-  add('strong', f.title);
-  add('p', f.risk);
-  add('pre', f.fix);
-  add('small', 'Observed on ' + f.target + ': ' + f.evidence);
+function evidenceCard(f) {
+  const div = el('div', null, 'card');
+  div.append(el('div', f.severity, 'sev sev-' + f.severity), el('strong', f.title));
+  div.append(el('p', 'Observed on ' + f.target + ': ' + f.evidence, 'muted'));
   return div;
 }
 
-function showShare(id) {
+function roadmapCard(r) {
+  const div = el('div', null, 'card');
+  const tags = el('div', null, 'tags');
+  tags.append(
+    el('span', r.severity, 'sev sev-' + r.severity),
+    el('span', EFFORT[r.effort], 'tag'),
+    el('span', r.source === 'scan' ? 'from scan' : 'self-reported', 'tag'),
+  );
+  div.append(tags, el('strong', r.title), el('p', r.risk), el('pre', r.fix));
+  if (r.where) div.append(el('small', 'Where: ' + r.where, 'muted'));
+  return div;
+}
+
+function scorecard(categories) {
+  const box = el('div');
+  for (const c of categories) {
+    const row = el('div', null, 'row');
+    const bar = el('div', null, 'bar');
+    const fill = el('div', null, 'fill');
+    fill.style.width = Math.max(0, Math.min(100, Number(c.score) || 0)) + '%';
+    bar.append(fill);
+    const grade = 'Grade ' + c.grade + ' (' + c.issues + ' issue' + (c.issues === 1 ? '' : 's') + ')' + (c.incomplete ? ', incomplete' : '');
+    row.append(el('div', c.name, 'name'), bar, el('div', grade, 'grade'));
+    box.append(row);
+  }
+  return box;
+}
+
+function complianceTable(items) {
+  const wrap = el('div', null, 'scroll');
+  const table = el('table');
+  const head = el('tr');
+  ['Safeguard', 'Name', 'Level', 'Status'].forEach((t) => head.append(el('th', t)));
+  table.append(head);
+  for (const c of items) {
+    const tr = el('tr');
+    tr.append(el('td', 'CIS ' + c.cis), el('td', c.title), el('td', c.ig ? 'IG' + c.ig : ''), el('td', STATUS[c.status], 'status-' + c.status));
+    table.append(tr);
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+function questionnaire(data, id) {
+  const box = el('div', null, 'noprint');
+  box.append(
+    el('h2', 'Practices check (self-reported)'),
+    el('p', 'These questions cover what a scan cannot see. Your answers are not verified, so they are kept separate from the scan grade. Saving updates the roadmap and checklist below.'),
+  );
+  const form = el('div');
+  for (const q of data.questions) {
+    const fs = document.createElement('fieldset');
+    fs.append(el('legend', q.text));
+    for (const [value, label] of [['yes', 'Yes'], ['no', 'No'], ['unsure', 'Not sure']]) {
+      const lab = document.createElement('label');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = q.id;
+      input.value = value;
+      if (data.answers && data.answers[q.id] === value) input.checked = true;
+      lab.append(input, ' ' + label);
+      fs.append(lab);
+    }
+    form.append(fs);
+  }
+  const save = el('button', 'Save answers and update report');
+  save.onclick = async () => {
+    const answers = {};
+    for (const q of data.questions) {
+      const picked = form.querySelector('input[name="' + q.id + '"]:checked');
+      if (picked) answers[q.id] = picked.value;
+    }
+    save.disabled = true;
+    try {
+      await api('/api/scans/' + id + '/questionnaire', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ answers }),
+      });
+      await loadReport(id);
+    } catch (e) {
+      setStatus(e.message);
+    } finally {
+      save.disabled = false;
+    }
+  };
+  box.append(form, save);
+  return box;
+}
+
+function actions(id) {
+  const box = el('div', null, 'noprint');
   const link = location.origin + '/r/' + id;
-  const input = document.createElement('input');
+  const input = el('input');
   input.type = 'text';
   input.value = link;
   input.readOnly = true;
-  input.style.width = '65%';
-  const btn = document.createElement('button');
-  btn.textContent = 'Copy link';
-  btn.onclick = async () => {
+  input.style.width = '55%';
+  const copy = el('button', 'Copy link');
+  copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(link);
-      btn.textContent = 'Copied';
+      copy.textContent = 'Copied';
     } catch (e) {
       input.select();
     }
   };
-  $('share').replaceChildren('Shareable report: ', input, ' ', btn);
+  const print = el('button', 'Print or save as PDF');
+  print.onclick = () => window.print();
+  box.append(el('h2', 'Share this report'), input, ' ', copy, print);
+  return box;
+}
+
+function renderReport(data, id) {
+  const root = $('report');
+  root.replaceChildren();
+  const s = data.summary;
+
+  root.append(el('h1', 'Security review: ' + data.scan.domain, 'title'));
+  root.append(el('p', 'Generated ' + new Date(data.scan.createdAt).toLocaleDateString() + '. Outside-in review of DNS, email and website setup.', 'muted'));
+  root.append(el('h2', 'Executive summary'));
+  root.append(el('p', s.headline));
+  if (data.failed.length) root.append(el('p', data.failed.length + ' check(s) failed, so this grade is provisional.', 'muted'));
+
+  if (s.topRisks.length) {
+    root.append(el('h3', 'Top risks'));
+    const ol = el('ol');
+    for (const r of s.topRisks) {
+      const li = el('li');
+      li.append(el('strong', r.title), ' ' + r.risk);
+      ol.append(li);
+    }
+    root.append(ol);
+  }
+  if (s.strengths.length) {
+    root.append(el('h3', 'What looks good'));
+    const ul = el('ul');
+    s.strengths.forEach((t) => ul.append(el('li', t)));
+    root.append(ul);
+  }
+
+  root.append(el('h2', 'Scorecard'), scorecard(data.categories));
+
+  root.append(el('h2', '30/60/90-day roadmap'));
+  for (const [bucket, label] of GROUPS) {
+    root.append(el('h3', label));
+    const items = data.roadmap.filter((r) => r.bucket === bucket);
+    if (!items.length) root.append(el('p', 'Nothing scheduled here.', 'muted'));
+    items.forEach((r) => root.append(roadmapCard(r)));
+  }
+
+  root.append(questionnaire(data, id));
+  root.append(el('h2', 'Practices summary'));
+  const p = data.practices;
+  root.append(el('p', p.answered
+    ? 'Self-reported: ' + p.inPlace + ' of ' + p.total + ' practices in place (' + p.answered + ' answered).'
+    : 'The practices questionnaire has not been completed yet.'));
+
+  root.append(el('h2', 'Compliance checklist'), el('p', data.frameworkNote, 'muted'), complianceTable(data.compliance));
+
+  root.append(el('h2', 'Regulatory notes'));
+  for (const n of data.regulatory) {
+    const div = el('div', null, 'card');
+    div.append(el('strong', n.title), el('p', n.text));
+    root.append(div);
+  }
+
+  root.append(el('h2', 'Evidence from the scan'));
+  const sorted = [...data.findings].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
+  if (!sorted.length) root.append(el('p', 'No findings were recorded.', 'muted'));
+  sorted.forEach((f) => root.append(evidenceCard(f)));
+
+  root.append(el('h2', 'Limits of this report'));
+  const limits = el('ul');
+  data.limits.forEach((t) => limits.append(el('li', t)));
+  limits.append(el('li', 'Coverage: ' + data.coverage.surfacesChecked + ' of ' + data.coverage.surfacesTotal + ' planned attack surfaces.'));
+  root.append(limits);
+
+  root.append(actions(id));
 }
 
 async function loadReport(id, tries = 0) {
@@ -99,23 +280,16 @@ async function loadReport(id, tries = 0) {
     setTimeout(() => loadReport(id, tries + 1), 2000);
     return;
   }
-  clearReport();
   if (!data.complete) {
     setStatus('This scan did not finish. Please run it again.');
     return;
   }
   setStatus('');
-  data.findings.sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
-  data.findings.forEach((f) => $('out').append(card(f)));
-  $('result').textContent = data.scan.domain + ': grade ' + data.grade + ' (' + data.score + '/100)';
-  $('note').textContent = 'Based on DNS, email and basic website checks (' + data.coverage.surfacesChecked + ' of '
-    + data.coverage.surfacesTotal + ' planned attack surfaces).'
-    + (data.failed.length ? ' ' + data.failed.length + ' check(s) failed, so this grade is provisional.' : '');
-  showShare(id);
+  renderReport(data, id);
 }
 
 $('go').onclick = async () => {
-  clearReport();
+  $('report').replaceChildren();
   if (!$('auth').checked) {
     setStatus('Please confirm that you own this domain or have permission to scan it.');
     return;
