@@ -106,7 +106,7 @@ function buildSummary(
     topRisks: issues.slice(0, 3).map((f) => ({ title: f.title, risk: f.risk, severity: f.severity })),
     strengths: categories
       .filter((c) => !c.incomplete && c.issues === 0)
-      .map((c) => 'No issues found in ' + c.name.toLowerCase() + '.'),
+      .map((c) => c.name + ': no issues found.'),
   };
 }
 

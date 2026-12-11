@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang='en'>
+<head>
+  <meta charset='utf-8'>
+  <meta name='viewport' content='width=device-width, initial-scale=1'>
+  <title>Deep scan - Attack Surface Scanner</title>
+  <link rel='stylesheet' href='/style.css'>
+  <script src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit' async defer></script>
+</head>
+<body>
+  <h1>Deep scan</h1>
+  <p>For domains you own or are authorized to test. You prove control with a DNS record, then queue a scan that runs on your own runner machine. Nothing is scanned without that proof.</p>
+  <p><a href='/'>Back to the basic scanner</a></p>
+
+  <div id='setup'>
+    <h2>1. Prove you control a domain</h2>
+    <input type='text' id='domain' placeholder='example.com'> <button id='start'>Start verification</button>
+    <div id='ts'></div>
+    <h2>2. Your domains</h2>
+    <p class='muted'>Verification details are kept in this browser only. Clearing your browser data removes them, and you would need to verify again.</p>
+    <div id='domains'></div>
+  </div>
+
+  <p id='status'></p>
+  <div id='job'></div>
+
+<script>
+const ORDER = ['critical', 'high', 'medium', 'low', 'info'];
+const STORE = 'deepDomains';
+const $ = (id) => document.getElementById(id);
+let widgetId = null;
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined && text !== null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+function setStatus(text) { $('status').textContent = text; }
+
+function loadDomains() {
+  try { return JSON.parse(localStorage.getItem(STORE) || '{}'); } catch (e) { return {}; }
+}
+
+function saveDomains(map) {
+  try { localStorage.setItem(STORE, JSON.stringify(map)); } catch (e) { setStatus('Could not save to this browser.'); }
+}
+
+async function api(path, options) {
+  const r = await fetch(path, options);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Request failed');
+  return j;
+}
+
+function postJson(path, body) {
+  return api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+function domainCard(id, d) {
+  const card = el('div', null, 'card');
+  card.append(el('strong', d.domain));
+  card.append(el('p', 'Add this DNS record at your DNS provider, then press Check:'));
+  card.append(el('pre', 'Type:  TXT\nName:  ' + d.record.name + '\nValue: ' + d.record.value));
+  card.append(el('p', 'Many DNS dashboards add your domain name for you. If yours does, enter only the part before your domain (for the main domain that is just _attack-surface-verify). New records can take a few minutes to appear.', 'muted'));
+
+  const msg = el('p', null, 'muted');
+  const check = el('button', 'Check verification');
+  check.onclick = async () => {
+    check.disabled = true;
+    try {
+      const r = await postJson('/api/domains/' + id + '/verify', { ownerKey: d.ownerKey });
+      msg.textContent = r.message;
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      check.disabled = false;
+    }
+  };
+  const forget = el('button', 'Forget this domain');
+  forget.onclick = () => {
+    const map = loadDomains();
+    delete map[id];
+    saveDomains(map);
+    renderDomains();
+  };
+  card.append(check, forget, msg);
+
+  card.append(el('h3', 'Queue a deep scan'));
+  card.append(el('p', 'The scan always covers ' + d.domain + ' and www.' + d.domain + '. You can add up to 10 more hostnames, which must be subdomains of ' + d.domain + '.', 'muted'));
+  const hosts = document.createElement('textarea');
+  hosts.rows = 3;
+  hosts.placeholder = 'app.' + d.domain;
+  const consent = document.createElement('input');
+  consent.type = 'checkbox';
+  const label = document.createElement('label');
+  label.append(consent, ' I own these hosts or am authorized to test them. I understand the scan sends rate-limited requests, including checks for exposed files and known misconfigurations, and never attempts exploitation.');
+  const queue = el('button', 'Queue deep scan');
+  queue.onclick = async () => {
+    if (!consent.checked) { msg.textContent = 'Please tick the confirmation first.'; return; }
+    queue.disabled = true;
+    try {
+      const list = hosts.value.split('\n').map((s) => s.trim()).filter(Boolean);
+      const r = await postJson('/api/domains/' + id + '/jobs', { ownerKey: d.ownerKey, hosts: list, authorized: true });
+      location.href = '/deep?job=' + r.jobId;
+    } catch (e) {
+      msg.textContent = e.message;
+      queue.disabled = false;
+    }
+  };
+  card.append(hosts, el('br'), label, el('br'), queue);
+
+  const jobs = el('div');
+  card.append(el('h3', 'Recent scans'), jobs);
+  api('/api/domains/' + id + '/jobs', { headers: { 'x-owner-key': d.ownerKey } })
+    .then((r) => {
+      if (!r.jobs.length) { jobs.append(el('p', 'No scans yet.', 'muted')); return; }
+      for (const j of r.jobs) {
+        const a = el('a', j.status + ' - ' + new Date(j.created_at).toLocaleString());
+        a.href = '/deep?job=' + j.id;
+        jobs.append(a, el('br'));
+      }
+    })
+    .catch(() => jobs.append(el('p', 'Could not load recent scans.', 'muted')));
+  return card;
+}
+
+function renderDomains() {
+  const box = $('domains');
+  box.replaceChildren();
+  const map = loadDomains();
+  const ids = Object.keys(map);
+  if (!ids.length) {
+    box.append(el('p', 'No domains yet. Start a verification above.', 'muted'));
+    return;
+  }
+  ids.forEach((id) => box.append(domainCard(id, map[id])));
+}
+
+function findingCard(f) {
+  const card = el('div', null, 'card');
+  const tags = el('div', null, 'tags');
+  tags.append(
+    el('span', f.severity, 'sev sev-' + f.severity),
+    el('span', f.confidence + ' confidence', 'tag'),
+    el('span', f.source, 'tag'),
+  );
+  card.append(tags, el('strong', f.title));
+  if (f.detail) card.append(el('p', f.detail));
+  card.append(el('small', 'Where: ' + f.target, 'muted'));
+  return card;
+}
+
+function assetTable(assets) {
+  const wrap = el('div', null, 'scroll');
+  const table = el('table');
+  const head = el('tr');
+  ['URL', 'Status', 'Title', 'Server', 'Technology'].forEach((t) => head.append(el('th', t)));
+  table.append(head);
+  for (const a of assets) {
+    const tr = el('tr');
+    tr.append(el('td', a.url), el('td', String(a.statusCode || '')), el('td', a.title), el('td', a.webserver), el('td', (a.tech || []).join(', ')));
+    table.append(tr);
+  }
+  wrap.append(table);
+  return wrap;
+}
+
+async function showJob(id, tries) {
+  let data;
+  try {
+    data = await api('/api/jobs/' + id);
+  } catch (e) {
+    setStatus(e.message);
+    return;
+  }
+  const root = $('job');
+  root.replaceChildren();
+  $('setup').style.display = 'none';
+  const j = data.job;
+  root.append(el('h2', 'Deep scan: ' + j.domain));
+  root.append(el('p', 'Status: ' + j.status + (j.finishedAt ? ' (finished ' + new Date(j.finishedAt).toLocaleString() + ')' : ''), 'muted'));
+  root.append(el('p', 'Hosts in scope: ' + j.scope.join(', '), 'muted'));
+
+  if (j.status === 'queued' || j.status === 'running') {
+    setStatus(j.status === 'queued' ? 'Waiting for your runner to pick this up...' : 'The runner is scanning...');
+    if (tries < 720) setTimeout(() => showJob(id, tries + 1), 5000);
+    return;
+  }
+  setStatus('');
+  if (j.error) root.append(el('p', 'The scan reported a problem: ' + j.error));
+
+  root.append(el('h3', 'Discovered web assets'));
+  if (data.assets.length) root.append(assetTable(data.assets));
+  else root.append(el('p', 'No live web assets were found in scope.', 'muted'));
+
+  root.append(el('h3', 'Findings'));
+  const sorted = [...data.findings].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
+  if (!sorted.length) root.append(el('p', 'No findings from the checks that ran.', 'muted'));
+  sorted.forEach((f) => root.append(findingCard(f)));
+  root.append(el('p', 'Findings come from template-based checks and have not been independently re-tested yet, so treat them as likely, not confirmed. Verify each one before acting on it.', 'muted'));
+  const back = el('a', 'Back to your domains');
+  back.href = '/deep';
+  root.append(back);
+}
+
+$('start').onclick = async () => {
+  const token = window.turnstile && widgetId !== null ? turnstile.getResponse(widgetId) : '';
+  if (!token) { setStatus('Please wait for the bot check to finish, then try again.'); return; }
+  setStatus('Creating verification...');
+  try {
+    const r = await postJson('/api/domains', { domain: $('domain').value, token });
+    const map = loadDomains();
+    map[r.domainId] = { domain: r.domain, ownerKey: r.ownerKey, record: r.record };
+    saveDomains(map);
+    setStatus('Verification created. Add the DNS record shown below.');
+    renderDomains();
+  } catch (e) {
+    setStatus(e.message);
+  } finally {
+    if (window.turnstile && widgetId !== null) turnstile.reset(widgetId);
+  }
+};
+
+async function init() {
+  const job = new URLSearchParams(location.search).get('job');
+  if (job) { showJob(job, 0); return; }
+  renderDomains();
+  try {
+    const cfg = await api('/api/config');
+    for (let i = 0; i < 100 && !window.turnstile; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!window.turnstile) throw new Error('The bot check could not load. Refresh the page.');
+    widgetId = turnstile.render('#ts', { sitekey: cfg.siteKey });
+  } catch (e) {
+    setStatus(e.message);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

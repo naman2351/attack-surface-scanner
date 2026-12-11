@@ -9,12 +9,14 @@ import type { Answer } from './questionnaire';
 import { buildReport } from './report';
 import { REGULATORY_NOTES, FRAMEWORK_NOTE } from './frameworks';
 import { normalizeDomain, findApex, verifyTurnstile, hashIp } from './security';
+import { handleDeep, cleanupDeep } from './deep';
 
 export interface Env {
   DB: D1Database;
   TURNSTILE_SECRET: string;
   TURNSTILE_SITEKEY: string;
   IP_SALT: string;
+  RUNNER_TOKEN?: string; 
   OPTOUT_DOMAINS?: string;
   HOURLY_LIMIT?: string;
   DAILY_LIMIT?: string;
@@ -240,6 +242,8 @@ export default {
       if (parts[0] === 'api' && parts[1] === 'scans' && parts[3] === 'questionnaire' && parts.length === 4 && req.method === 'PUT') {
         return await saveQuestionnaire(req, env, parts[2]);
       }
+      const deep = await handleDeep(req, env, url, parts);
+      if (deep) return deep;
     } catch (e) {
       console.error('request failed', e instanceof Error ? e.message : e);
       return json({ error: 'Something went wrong. Please try again.' }, 502);
@@ -248,6 +252,6 @@ export default {
   },
 
   async scheduled(_event: unknown, env: Env, ctx: { waitUntil(promise: Promise<unknown>): void }) {
-    ctx.waitUntil(cleanup(env));
+    ctx.waitUntil(Promise.all([cleanup(env), cleanupDeep(env)]));
   },
 };

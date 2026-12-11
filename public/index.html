@@ -3,65 +3,69 @@
 <head>
   <meta charset='utf-8'>
   <meta name='viewport' content='width=device-width, initial-scale=1'>
+  <meta name='color-scheme' content='dark'>
+  <meta name='description' content='Check how exposed a domain is. Plain-English report on DNS, email and website security, with fixes in priority order.'>
   <title>Attack Surface Scanner</title>
-  <style>
-    :root { color-scheme: light dark; }
-    body { font-family: system-ui, sans-serif; max-width: 760px; margin: 2.5rem auto; padding: 0 1rem; line-height: 1.5; }
-    input[type=text] { padding: .5rem; width: 60%; }
-    button { padding: .5rem 1rem; margin: .25rem .25rem .25rem 0; }
-    .card { border: 1px solid #8886; border-radius: 8px; padding: .6rem 1rem; margin: .7rem 0; break-inside: avoid; }
-    .tags { margin-bottom: .25rem; }
-    .tag { font-size: .75rem; border: 1px solid #8886; border-radius: 10px; padding: 0 .5rem; margin-left: .4rem; }
-    .sev { font-weight: 700; text-transform: uppercase; font-size: .8rem; }
-    .sev-critical { color: #d93025; }
-    .sev-high { color: #e8710a; }
-    .sev-medium { color: #b08900; }
-    .sev-low { color: #1a73e8; }
-    .muted { opacity: .7; }
-    pre { white-space: pre-wrap; background: #8881; padding: .5rem; border-radius: 6px; }
-    .row { display: flex; align-items: center; gap: .75rem; margin: .4rem 0; }
-    .row .name { width: 9rem; }
-    .row .grade { width: 9rem; }
-    .bar { flex: 1; height: .7rem; background: #8883; border-radius: 6px; overflow: hidden; }
-    .fill { height: 100%; background: #1a73e8; }
-    .scroll { overflow-x: auto; }
-    table { border-collapse: collapse; width: 100%; }
-    th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #8884; }
-    .status-pass { font-weight: 700; color: #1e8e3e; }
-    .status-gap { font-weight: 700; color: #d93025; }
-    .status-unknown { font-weight: 700; opacity: .7; }
-    fieldset { border: 1px solid #8886; border-radius: 8px; margin: .6rem 0; }
-    legend { padding: 0 .4rem; }
-    fieldset label { margin-right: 1rem; }
-    .title { margin-bottom: 0; }
-    @media print {
-      :root { color-scheme: light; }
-      body { background: #fff; color: #000; max-width: none; margin: 0; }
-      .noprint, #top, #status { display: none !important; }
-      h2 { break-after: avoid; }
-    }
-  </style>
+  <link rel='stylesheet' href='/style.css'>
   <script src='https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit' async defer></script>
 </head>
 <body>
-  <div id='top'>
-    <h1>Attack Surface Scanner</h1>
-    <p>Checks a domain's DNS, email and website security and explains each problem in plain English.</p>
-    <p><small>DNS and email checks read public DNS records. Website checks request the homepage and a short list of well-known file paths, once per scan, with a clear user-agent. Domain owners can opt out by emailing work@gmail.com</small></p>
-    <input type='text' id='domain' placeholder='example.com'> <button id='go'>Scan</button>
-    <p><label><input type='checkbox' id='auth'> I own this domain or have permission to scan it.</label></p>
-    <div id='ts'></div>
-  </div>
-  <p id='status'></p>
-  <div id='report'></div>
+  <header class='bar'>
+    <a class='mark' href='/'>attack-surface-scanner</a>
+    <nav><a href='/deep'>Deep scan</a></nav>
+  </header>
+
+  <main>
+    <p id='status' role='status' aria-live='polite'></p>
+
+    <section id='intro'>
+      <h1>Check how exposed your domain is</h1>
+      <p class='lede'>Enter a domain for a plain-English report on its DNS, email and website setup, with fixes in priority order.</p>
+      <form id='scan-form' autocomplete='off'>
+        <div class='field'>
+          <input type='text' id='domain' placeholder='example.com' aria-label='Domain to scan' inputmode='url' spellcheck='false' autocapitalize='off' autocorrect='off'>
+          <button type='submit' id='go'>Scan</button>
+        </div>
+        <label class='consent'><input type='checkbox' id='auth'> I own this domain or have permission to scan it.</label>
+        <div id='ts'></div>
+      </form>
+      <p id='form-status' role='status' aria-live='polite'></p>
+      <ul id='progress' class='progress' aria-label='Scan progress'></ul>
+    </section>
+
+    <section id='about'>
+      <h2>What it checks</h2>
+      <dl class='checks'>
+        <dt>Domain and DNS</dt><dd>Nameserver redundancy, DNSSEC, CAA records</dd>
+        <dt>Email</dt><dd>SPF, DKIM, DMARC and MTA-STS, so nobody can send mail as you</dd>
+        <dt>Website</dt><dd>Security headers, cookie flags, CORS, and exposed files such as .git and .env</dd>
+        <dt>HTTPS</dt><dd>A trusted HTTPS connection, and a redirect from plain HTTP</dd>
+      </dl>
+    </section>
+
+    <div id='report'></div>
+  </main>
+
+  <p class='fine'>DNS and email checks read public DNS records. Website checks request the homepage and a short list of well-known file paths, once per scan, with a clear user-agent. Reports are deleted after 30 days. Domain owners can opt out by emailing work@gmail.com.</p>
 
 <script>
 const ORDER = ['critical', 'high', 'medium', 'low', 'info'];
-const EFFORT = { quick: 'Quick fix', moderate: 'Some effort', project: 'Larger project' };
+const EFFORT = { quick: 'quick fix', moderate: 'some effort', project: 'larger project' };
 const STATUS = { pass: 'In place', gap: 'Gap', unknown: 'Unknown' };
 const GROUPS = [[30, 'First 30 days'], [60, 'Days 31 to 60'], [90, 'Days 61 to 90']];
+const LABELS = {
+  'dns': 'Domain and DNS records',
+  'email-spf': 'SPF sender policy',
+  'email-dmarc': 'DMARC and MTA-STS',
+  'email-dkim': 'DKIM signing keys',
+  'web-tls': 'HTTPS and redirects',
+  'web-headers': 'Security headers and cookies',
+  'web-exposure': 'Exposed files',
+};
+const GLYPH = { pending: '\u00b7', done: '\u2713', failed: '\u2715' };
 const $ = (id) => document.getElementById(id);
 let widgetId = null;
+let busy = false;
 
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -70,7 +74,11 @@ function el(tag, text, cls) {
   return e;
 }
 
-function setStatus(text) { $('status').textContent = text; }
+function setStatus(text) {
+  const inIntro = !$('intro').hidden;
+  $('form-status').textContent = inIntro ? text : '';
+  $('status').textContent = inIntro ? '' : text;
+}
 
 async function api(path, options) {
   const r = await fetch(path, options);
@@ -79,23 +87,55 @@ async function api(path, options) {
   return j;
 }
 
-function evidenceCard(f) {
-  const div = el('div', null, 'card');
-  div.append(el('div', f.severity, 'sev sev-' + f.severity), el('strong', f.title));
-  div.append(el('p', 'Observed on ' + f.target + ': ' + f.evidence, 'muted'));
+function chip(sev) { return el('span', sev, 'sev sev-' + sev); }
+
+function buildProgress(names) {
+  const list = $('progress');
+  list.replaceChildren();
+  for (const name of names) {
+    const li = el('li');
+    li.dataset.state = 'pending';
+    li.dataset.check = name;
+    li.append(el('span', GLYPH.pending, 'glyph'), el('span', LABELS[name] || name));
+    list.append(li);
+  }
+}
+
+function markCheck(name, state) {
+  const li = document.querySelector('#progress li[data-check="' + name + '"]');
+  if (!li) return;
+  li.dataset.state = state;
+  li.querySelector('.glyph').textContent = GLYPH[state];
+}
+
+function fold(title, note) {
+  const d = document.createElement('details');
+  const s = document.createElement('summary');
+  s.append(el('span', title, 'fold-title'));
+  if (note) s.append(el('span', note, 'fold-note'));
+  d.append(s);
+  const body = el('div', null, 'fold-body');
+  d.append(body);
+  return { d, body };
+}
+
+function roadmapItem(r) {
+  const div = el('div', null, 'item');
+  div.dataset.sev = r.severity;
+  const top = el('div');
+  top.append(chip(r.severity), el('strong', r.title));
+  div.append(top);
+  div.append(el('p', EFFORT[r.effort] + ', ' + (r.source === 'scan' ? 'from the scan, ' + r.where : 'self-reported'), 'meta'));
+  div.append(el('p', r.risk), el('pre', r.fix));
   return div;
 }
 
-function roadmapCard(r) {
-  const div = el('div', null, 'card');
-  const tags = el('div', null, 'tags');
-  tags.append(
-    el('span', r.severity, 'sev sev-' + r.severity),
-    el('span', EFFORT[r.effort], 'tag'),
-    el('span', r.source === 'scan' ? 'from scan' : 'self-reported', 'tag'),
-  );
-  div.append(tags, el('strong', r.title), el('p', r.risk), el('pre', r.fix));
-  if (r.where) div.append(el('small', 'Where: ' + r.where, 'muted'));
+function evidenceItem(f) {
+  const div = el('div', null, 'item');
+  div.dataset.sev = f.severity;
+  const top = el('div');
+  top.append(chip(f.severity), el('strong', f.title));
+  div.append(top, el('p', f.target + ': ' + f.evidence, 'meta'));
   return div;
 }
 
@@ -103,12 +143,12 @@ function scorecard(categories) {
   const box = el('div');
   for (const c of categories) {
     const row = el('div', null, 'row');
-    const bar = el('div', null, 'bar');
-    const fill = el('div', null, 'fill');
+    const track = el('div', null, 'bar-track');
+    const fill = el('div', null, 'fill f-' + c.grade);
     fill.style.width = Math.max(0, Math.min(100, Number(c.score) || 0)) + '%';
-    bar.append(fill);
-    const grade = 'Grade ' + c.grade + ' (' + c.issues + ' issue' + (c.issues === 1 ? '' : 's') + ')' + (c.incomplete ? ', incomplete' : '');
-    row.append(el('div', c.name, 'name'), bar, el('div', grade, 'grade'));
+    track.append(fill);
+    const note = 'grade ' + c.grade + ', ' + c.issues + ' issue' + (c.issues === 1 ? '' : 's') + (c.incomplete ? ', incomplete' : '');
+    row.append(el('div', c.name, 'name'), track, el('div', note, 'grade-note'));
     box.append(row);
   }
   return box;
@@ -131,10 +171,6 @@ function complianceTable(items) {
 
 function questionnaire(data, id) {
   const box = el('div', null, 'noprint');
-  box.append(
-    el('h2', 'Practices check (self-reported)'),
-    el('p', 'These questions cover what a scan cannot see. Your answers are not verified, so they are kept separate from the scan grade. Saving updates the roadmap and checklist below.'),
-  );
   const form = el('div');
   for (const q of data.questions) {
     const fs = document.createElement('fieldset');
@@ -151,7 +187,8 @@ function questionnaire(data, id) {
     }
     form.append(fs);
   }
-  const save = el('button', 'Save answers and update report');
+  const save = el('button', 'Save answers and update the report', 'primary');
+  save.type = 'button';
   save.onclick = async () => {
     const answers = {};
     for (const q of data.questions) {
@@ -176,95 +213,121 @@ function questionnaire(data, id) {
   return box;
 }
 
-function actions(id) {
-  const box = el('div', null, 'noprint');
+function renderReport(data, id, openState) {
+  const root = $('report');
+  root.replaceChildren();
+  $('intro').hidden = true;
+  $('about').hidden = true;
+  const s = data.summary;
+
+  const head = el('header', null, 'report-head');
+  const who = el('div');
+  who.append(
+    el('p', data.scan.domain, 'domain'),
+    el('p', 'Scanned ' + new Date(data.scan.createdAt).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }), 'muted small'),
+  );
+  const grade = el('div', null, 'grade g-' + data.grade);
+  grade.append(el('span', data.grade, 'letter'), el('span', data.score + '/100', 'points'));
+  head.append(who, grade);
+  root.append(head);
+
+  root.append(el('p', s.headline, 'headline'));
+  if (data.failed.length) root.append(el('p', data.failed.length + ' check(s) failed, so this grade is provisional.', 'muted'));
+
+  const actions = el('div', null, 'actions noprint');
   const link = location.origin + '/r/' + id;
-  const input = el('input');
-  input.type = 'text';
-  input.value = link;
-  input.readOnly = true;
-  input.style.width = '55%';
-  const copy = el('button', 'Copy link');
+  const copy = el('button', 'Copy link', 'quiet');
+  copy.type = 'button';
   copy.onclick = async () => {
     try {
       await navigator.clipboard.writeText(link);
-      copy.textContent = 'Copied';
+      copy.textContent = 'Link copied';
     } catch (e) {
-      input.select();
+      setStatus('Copy this link: ' + link);
     }
   };
-  const print = el('button', 'Print or save as PDF');
+  const print = el('button', 'Print or save as PDF', 'quiet');
+  print.type = 'button';
   print.onclick = () => window.print();
-  box.append(el('h2', 'Share this report'), input, ' ', copy, print);
-  return box;
-}
+  const again = el('a', 'Scan another domain', 'quiet');
+  again.href = '/';
+  actions.append(copy, print, again);
+  root.append(actions);
 
-function renderReport(data, id) {
-  const root = $('report');
-  root.replaceChildren();
-  const s = data.summary;
-
-  root.append(el('h1', 'Security review: ' + data.scan.domain, 'title'));
-  root.append(el('p', 'Generated ' + new Date(data.scan.createdAt).toLocaleDateString() + '. Outside-in review of DNS, email and website setup.', 'muted'));
-  root.append(el('h2', 'Executive summary'));
-  root.append(el('p', s.headline));
-  if (data.failed.length) root.append(el('p', data.failed.length + ' check(s) failed, so this grade is provisional.', 'muted'));
-
+  root.append(el('h2', 'Fix first'));
   if (s.topRisks.length) {
-    root.append(el('h3', 'Top risks'));
-    const ol = el('ol');
+    const ol = el('ol', null, 'fixfirst');
     for (const r of s.topRisks) {
       const li = el('li');
-      li.append(el('strong', r.title), ' ' + r.risk);
+      li.append(chip(r.severity), el('strong', r.title), el('p', r.risk));
       ol.append(li);
     }
     root.append(ol);
+  } else {
+    root.append(el('p', 'Nothing urgent turned up in the areas we checked.', 'muted'));
   }
-  if (s.strengths.length) {
-    root.append(el('h3', 'What looks good'));
-    const ul = el('ul');
-    s.strengths.forEach((t) => ul.append(el('li', t)));
-    root.append(ul);
+  for (const t of s.strengths) {
+    const p = el('p', null, 'good');
+    p.append(el('span', '\u2713', 'tick'), t);
+    root.append(p);
   }
 
   root.append(el('h2', 'Scorecard'), scorecard(data.categories));
 
-  root.append(el('h2', '30/60/90-day roadmap'));
+  root.append(el('h2', 'Details'));
+  const folds = [];
+
+  const road = fold('Roadmap for the next 90 days', data.roadmap.length + (data.roadmap.length === 1 ? ' action' : ' actions'));
   for (const [bucket, label] of GROUPS) {
-    root.append(el('h3', label));
+    road.body.append(el('h3', label));
     const items = data.roadmap.filter((r) => r.bucket === bucket);
-    if (!items.length) root.append(el('p', 'Nothing scheduled here.', 'muted'));
-    items.forEach((r) => root.append(roadmapCard(r)));
+    if (!items.length) road.body.append(el('p', 'Nothing scheduled here.', 'muted'));
+    items.forEach((r) => road.body.append(roadmapItem(r)));
   }
+  folds.push(road);
 
-  root.append(questionnaire(data, id));
-  root.append(el('h2', 'Practices summary'));
   const p = data.practices;
-  root.append(el('p', p.answered
+  const prac = fold('Practices check', p.answered ? p.inPlace + ' of ' + p.total + ' in place' : 'not completed');
+  prac.body.append(el('p', p.answered
     ? 'Self-reported: ' + p.inPlace + ' of ' + p.total + ' practices in place (' + p.answered + ' answered).'
-    : 'The practices questionnaire has not been completed yet.'));
+    : 'These questions cover what a scan cannot see. Answers are not verified, so they are kept apart from the scan grade. Saving updates the roadmap and checklist.'));
+  prac.body.append(questionnaire(data, id));
+  folds.push(prac);
 
-  root.append(el('h2', 'Compliance checklist'), el('p', data.frameworkNote, 'muted'), complianceTable(data.compliance));
+  const gaps = data.compliance.filter((c) => c.status === 'gap').length;
+  const comp = fold('Compliance checklist', gaps + (gaps === 1 ? ' gap' : ' gaps'));
+  comp.body.append(el('p', data.frameworkNote, 'muted'), complianceTable(data.compliance));
+  folds.push(comp);
 
-  root.append(el('h2', 'Regulatory notes'));
+  const reg = fold('Regulatory notes');
   for (const n of data.regulatory) {
-    const div = el('div', null, 'card');
-    div.append(el('strong', n.title), el('p', n.text));
-    root.append(div);
+    reg.body.append(el('h3', n.title), el('p', n.text));
   }
+  folds.push(reg);
 
-  root.append(el('h2', 'Evidence from the scan'));
   const sorted = [...data.findings].sort((a, b) => ORDER.indexOf(a.severity) - ORDER.indexOf(b.severity));
-  if (!sorted.length) root.append(el('p', 'No findings were recorded.', 'muted'));
-  sorted.forEach((f) => root.append(evidenceCard(f)));
+  const ev = fold('Evidence from the scan', sorted.length + (sorted.length === 1 ? ' finding' : ' findings'));
+  if (!sorted.length) ev.body.append(el('p', 'No findings were recorded.', 'muted'));
+  sorted.forEach((f) => ev.body.append(evidenceItem(f)));
+  folds.push(ev);
 
-  root.append(el('h2', 'Limits of this report'));
-  const limits = el('ul');
-  data.limits.forEach((t) => limits.append(el('li', t)));
-  limits.append(el('li', 'Coverage: ' + data.coverage.surfacesChecked + ' of ' + data.coverage.surfacesTotal + ' planned attack surfaces.'));
-  root.append(limits);
+  const lim = fold('Limits of this report');
+  const ul = el('ul');
+  data.limits.forEach((t) => ul.append(el('li', t)));
+  ul.append(el('li', 'Coverage: ' + data.coverage.surfacesChecked + ' of ' + data.coverage.surfacesTotal + ' planned attack surfaces.'));
+  lim.body.append(ul);
+  folds.push(lim);
 
-  root.append(actions(id));
+  folds.forEach((f, i) => {
+    f.d.open = openState && openState.length === folds.length ? openState[i] : i === 0;
+    root.append(f.d);
+  });
+}
+
+function showHome() {
+  $('intro').hidden = false;
+  $('about').hidden = false;
+  startTurnstile();
 }
 
 async function loadReport(id, tries = 0) {
@@ -272,33 +335,42 @@ async function loadReport(id, tries = 0) {
   try {
     data = await api('/api/scans/' + id);
   } catch (e) {
+    showHome();
     setStatus(e.message);
     return;
   }
   if (!data.complete && tries < 45) {
-    setStatus('Scanning ' + data.scan.domain + '... ' + data.done + '/' + data.total + ' checks done');
+    setStatus('Scanning ' + data.scan.domain + ': ' + data.done + ' of ' + data.total + ' checks done');
     setTimeout(() => loadReport(id, tries + 1), 2000);
     return;
   }
   if (!data.complete) {
-    setStatus('This scan did not finish. Please run it again.');
+    showHome();
+    setStatus('This scan did not finish. Run it again.');
     return;
   }
+  const openState = [...document.querySelectorAll('#report details')].map((d) => d.open);
   setStatus('');
-  renderReport(data, id);
+  $('progress').replaceChildren();
+  renderReport(data, id, openState);
+  window.scrollTo(0, 0);
 }
 
-$('go').onclick = async () => {
-  $('report').replaceChildren();
+$('scan-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (busy) return;
+  $('progress').replaceChildren();
   if (!$('auth').checked) {
-    setStatus('Please confirm that you own this domain or have permission to scan it.');
+    setStatus('Confirm that you own this domain or have permission to scan it.');
     return;
   }
   const token = window.turnstile && widgetId !== null ? turnstile.getResponse(widgetId) : '';
   if (!token) {
-    setStatus('Please wait for the bot check to finish, then press Scan again.');
+    setStatus('The bot check is still running. Try again in a moment.');
     return;
   }
+  busy = true;
+  $('go').disabled = true;
   setStatus('Starting scan...');
   try {
     const scan = await api('/api/scans', {
@@ -306,40 +378,65 @@ $('go').onclick = async () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ domain: $('domain').value, token, authorized: $('auth').checked }),
     });
-    let done = 0;
+    buildProgress(scan.checks);
+    setStatus('Scanning ' + scan.domain);
     await Promise.all(scan.checks.map(async (name) => {
       try {
-        await api('/api/scans/' + scan.scanId + '/checks/' + name, { method: 'POST' });
-      } catch (e) {
-        console.error(e);
+        const r = await api('/api/scans/' + scan.scanId + '/checks/' + name, { method: 'POST' });
+        markCheck(name, r.status === 'error' ? 'failed' : 'done');
+      } catch (err) {
+        console.error(err);
+        markCheck(name, 'failed');
       }
-      setStatus('Scanning ' + scan.domain + '... ' + (++done) + '/' + scan.checks.length + ' checks done');
     }));
     history.pushState(null, '', '/r/' + scan.scanId);
     await loadReport(scan.scanId);
-  } catch (e) {
-    setStatus(e.message);
+  } catch (err) {
+    setStatus(err.message);
   } finally {
+    busy = false;
+    $('go').disabled = false;
     if (window.turnstile && widgetId !== null) turnstile.reset(widgetId);
   }
-};
-
-$('domain').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter') $('go').click();
 });
 
-async function init() {
-  const parts = location.pathname.split('/').filter(Boolean);
-  if (parts[0] === 'r' && parts[1]) loadReport(parts[1]);
+window.addEventListener('popstate', () => location.reload());
+
+window.addEventListener('beforeprint', () => {
+  document.querySelectorAll('#report details').forEach((d) => {
+    d.dataset.wasOpen = d.open ? '1' : '0';
+    d.open = true;
+  });
+});
+
+window.addEventListener('afterprint', () => {
+  document.querySelectorAll('#report details').forEach((d) => {
+    d.open = d.dataset.wasOpen === '1';
+  });
+});
+
+async function startTurnstile() {
+  if (widgetId !== null) return;
   try {
     const cfg = await api('/api/config');
     for (let i = 0; i < 100 && !window.turnstile; i++) {
       await new Promise((r) => setTimeout(r, 100));
     }
     if (!window.turnstile) throw new Error('The bot check could not load. Refresh the page.');
-    widgetId = turnstile.render('#ts', { sitekey: cfg.siteKey });
+    if (widgetId === null) widgetId = turnstile.render('#ts', { sitekey: cfg.siteKey });
   } catch (e) {
     setStatus(e.message);
+  }
+}
+
+function init() {
+  const parts = location.pathname.split('/').filter(Boolean);
+  if (parts[0] === 'r' && parts[1]) {
+    $('intro').hidden = true;
+    $('about').hidden = true;
+    loadReport(parts[1]);
+  } else {
+    startTurnstile();
   }
 }
 
