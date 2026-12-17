@@ -1,3 +1,4 @@
+import { assetsSubdomains, dnsRegistration, emailHygiene, netExposure } from './wide';
 import { tlsBasics, webHeaders, webExposure } from './web';
 import { hasMx, txtValues } from './dns';
 import type { Doh } from './dns';
@@ -124,10 +125,14 @@ const dkim: Check = async (d, doh) => {
 // Adding a new check later = write a function above and add one line here.
 export const checks: Record<string, Check> = {
   'dns': dns,
+  'dns-registration': dnsRegistration,
   'email-spf': spf,
   'email-dmarc': dmarc,
   'email-dkim': dkim,
+  'email-hygiene': emailHygiene,
   'web-tls': tlsBasics,
   'web-headers': webHeaders,
   'web-exposure': webExposure,
+  'assets-subdomains': assetsSubdomains,
+  'net-exposure': netExposure,
 };

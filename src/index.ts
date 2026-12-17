@@ -3,6 +3,7 @@ import { checks } from './checks';
 import type { Finding } from './checks';
 import { KB } from './kb';
 import { KB_WEB } from './kb-web';
+import { KB_WIDE } from './kb-wide';
 import { score } from './score';
 import { QUESTIONS } from './questionnaire';
 import type { Answer } from './questionnaire';

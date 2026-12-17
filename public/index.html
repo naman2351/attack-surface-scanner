@@ -36,10 +36,11 @@
     <section id='about'>
       <h2>What it checks</h2>
       <dl class='checks'>
-        <dt>Domain and DNS</dt><dd>Nameserver redundancy, DNSSEC, CAA records</dd>
-        <dt>Email</dt><dd>SPF, DKIM, DMARC and MTA-STS, so nobody can send mail as you</dd>
+        <dt>Domain and DNS</dt><dd>Nameserver redundancy, DNSSEC, CAA records, and when the domain registration expires</dd>
+        <dt>Email</dt><dd>SPF, DKIM, DMARC, MTA-STS and mail server setup, so nobody can send mail as you</dd>
         <dt>Website</dt><dd>Security headers, cookie flags, CORS, and exposed files such as .git and .env</dd>
         <dt>HTTPS</dt><dd>A trusted HTTPS connection, and a redirect from plain HTTP</dd>
+        <dt>Assets</dt><dd>Subdomains found in certificate logs, dangling DNS records, and risky services reported open by Shodan</dd>
       </dl>
     </section>
 
@@ -61,6 +62,10 @@ const LABELS = {
   'web-tls': 'HTTPS and redirects',
   'web-headers': 'Security headers and cookies',
   'web-exposure': 'Exposed files',
+  'dns-registration': 'Domain registration',
+  'email-hygiene': 'Mail servers and MTA-STS',
+  'assets-subdomains': 'Subdomains and dangling records',
+  'net-exposure': 'Exposed services (Shodan data)',
 };
 const GLYPH = { pending: '\u00b7', done: '\u2713', failed: '\u2715' };
 const $ = (id) => document.getElementById(id);

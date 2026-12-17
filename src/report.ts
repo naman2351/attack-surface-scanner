@@ -22,12 +22,15 @@ export interface RoadmapItem {
 }
 
 const RANK: Record<Severity, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-const CATEGORIES = ['Domain and DNS', 'Email', 'Website', 'HTTPS and TLS'];
+const NOT_ACTIONABLE = new Set(['web.homepage.blocked', 'assets.source_unavailable', 'dns.rdap_unavailable', 'net.source_unavailable']);
+const CATEGORIES = ['Domain and DNS', 'Email', 'Website', 'HTTPS and TLS', 'Assets and exposure'];
 const PREFIXES: [string, string][] = [
   ['dns.', 'Domain and DNS'],
   ['email.', 'Email'],
   ['web.', 'Website'],
   ['tls.', 'HTTPS and TLS'],
+  ['assets.', 'Assets and exposure'],
+  ['net.', 'Assets and exposure'],
 ];
 const CHECK_CATEGORY: Record<string, string> = {
   'dns': 'Domain and DNS',
@@ -37,6 +40,10 @@ const CHECK_CATEGORY: Record<string, string> = {
   'web-headers': 'Website',
   'web-exposure': 'Website',
   'web-tls': 'HTTPS and TLS',
+  'dns-registration': 'Domain and DNS',
+  'email-hygiene': 'Email',
+  'assets-subdomains': 'Assets and exposure',
+  'net-exposure': 'Assets and exposure',
 };
 
 const LIMITS = [
@@ -76,7 +83,7 @@ function buildCategories(findings: Explained[], failed: string[]) {
       score: result.score,
       grade: result.grade,
       issues: distinctIssues(own).length,
-      incomplete: incomplete.has(name),
+      incomplete: incomplete.has(name) || own.some((f) => f.id.endsWith('_unavailable')),
     };
   });
 }
@@ -113,7 +120,7 @@ function buildSummary(
 function buildRoadmap(findings: Explained[], answers: Answers | null): RoadmapItem[] {
   const byId = new Map<string, RoadmapItem>();
   for (const f of findings) {
-    if (f.id === 'web.homepage.blocked') continue;
+    if (NOT_ACTIONABLE.has(f.id)) continue;
     const effort = effortOf(f.id);
     const existing = byId.get(f.id);
     if (existing) {

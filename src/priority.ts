@@ -39,6 +39,23 @@ const EFFORT: Record<string, Effort> = {
   'web.exposed.server_status': 'quick',
   'web.exposed.ds_store': 'quick',
   'web.securitytxt.missing': 'quick',
+  'assets.dangling_cname': 'quick',
+  'assets.inventory': 'moderate',
+  'assets.nonprod_host': 'moderate',
+  'dns.domain.expiring': 'quick',
+  'dns.domain.no_lock': 'quick',
+  'email.mx.single': 'moderate',
+  'email.mx.unresolvable': 'quick',
+  'email.mx.cname': 'quick',
+  'email.spf.broken_include': 'quick',
+  'email.spf.ptr': 'quick',
+  'email.dmarc.subdomain_none': 'quick',
+  'email.tlsrpt.missing': 'quick',
+  'email.mtasts.fetch_failed': 'moderate',
+  'email.mtasts.not_enforcing': 'moderate',
+  'email.mtasts.mx_mismatch': 'quick',
+  'net.exposed_service': 'moderate',
+  'net.known_vulns': 'project',
 };
 
 export const effortOf = (id: string): Effort => EFFORT[id] ?? 'moderate';
