@@ -4,6 +4,7 @@ import type { Finding } from './checks';
 import { KB } from './kb';
 import { KB_WEB } from './kb-web';
 import { KB_WIDE } from './kb-wide';
+import { useCache } from './intel';
 import { score } from './score';
 import { QUESTIONS } from './questionnaire';
 import type { Answer } from './questionnaire';
@@ -37,7 +38,7 @@ const STALE_MS = 60000;
 const RETENTION_DAYS = 30;
 const MAX_BODY = 10000;
 
-const ALL_KB: Record<string, { title: string; risk: string; fix: string }> = { ...KB, ...KB_WEB };
+const ALL_KB: Record<string, { title: string; risk: string; fix: string }> = { ...KB, ...KB_WEB, ...KB_WIDE };
 const FALLBACK = { title: 'Finding', risk: '', fix: '' };
 const withKb = (f: Finding) => ({ ...f, ...(ALL_KB[f.id] ?? FALLBACK) });
 
@@ -121,6 +122,7 @@ async function runCheck(env: Env, scanId: string, name: string): Promise<Respons
   let findings: Finding[] = [];
   let error: string | null = null;
   try {
+    useCache(env.DB);
     findings = await checks[name](scan.domain, makeDoh());
   } catch (e) {
     error = e instanceof Error ? e.message.slice(0, 200) : 'unknown error';
@@ -210,7 +212,7 @@ async function getScan(env: Env, scanId: string): Promise<Response> {
     ...report,
     regulatory: REGULATORY_NOTES,
     frameworkNote: FRAMEWORK_NOTE,
-    coverage: { surfacesChecked: 4, surfacesTotal: 12 },
+    coverage: { surfacesChecked: 6, surfacesTotal: 12 },
   });
 }
 
@@ -220,6 +222,7 @@ async function cleanup(env: Env): Promise<void> {
     env.DB.prepare('DELETE FROM check_results WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)').bind(cutoff),
     env.DB.prepare('DELETE FROM questionnaires WHERE scan_id IN (SELECT id FROM scans WHERE created_at < ?)').bind(cutoff),
     env.DB.prepare('DELETE FROM scans WHERE created_at < ?').bind(cutoff),
+    env.DB.prepare('DELETE FROM intel_cache WHERE expires_at < ?').bind(Date.now()),
   ]);
 }
 

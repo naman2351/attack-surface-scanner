@@ -52,6 +52,7 @@ const LIMITS = [
   `A good grade means no issues were found in what we checked. It does not mean the business is secure.`,
   `Answers in the practices section are self-reported and have not been verified.`,
   `Website checks request the homepage and a short list of well-known file paths. They never log in or attempt to break in.`,
+  `Data from certificate logs, domain registries and Shodan can be up to a day old, and Shodan refreshes its own data weekly.`,
 ];
 
 const categoryOf = (id: string) => PREFIXES.find(([prefix]) => id.startsWith(prefix))?.[1] ?? 'Other';

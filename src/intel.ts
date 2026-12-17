@@ -1,4 +1,38 @@
 const UA = 'AttackSurfaceScanner/0.3 (+https://attack-surface-scanner.namanbhardwajnavyaa.workers.dev/)';
+const HOUR = 3600000;
+const DAY = 24 * HOUR;
+
+let cacheDb: D1Database | null = null;
+
+export function useCache(db: D1Database | null): void {
+  cacheDb = db;
+}
+
+async function readCache<T>(key: string): Promise<T | undefined> {
+  if (!cacheDb) return undefined;
+  try {
+    const row = await cacheDb
+      .prepare('SELECT value FROM intel_cache WHERE key = ? AND expires_at > ?')
+      .bind(key, Date.now())
+      .first<{ value: string }>();
+    return row ? (JSON.parse(row.value) as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function writeCache(key: string, value: unknown, ttlMs: number): Promise<void> {
+  if (!cacheDb) return;
+  try {
+    const now = Date.now();
+    await cacheDb
+      .prepare('INSERT OR REPLACE INTO intel_cache (key, value, fetched_at, expires_at) VALUES (?, ?, ?, ?)')
+      .bind(key, JSON.stringify(value), now, now + ttlMs)
+      .run();
+  } catch {
+    return;
+  }
+}
 
 async function readCapped(res: Response, max: number): Promise<string> {
   if (!res.body) return '';
@@ -42,6 +76,10 @@ export function extractNames(text: string, domain: string): string[] {
 }
 
 export async function ctSubdomains(domain: string): Promise<string[] | null> {
+  const key = 'ct:' + domain;
+  const hit = await readCache<string[]>(key);
+  if (hit !== undefined) return hit;
+
   const sources = [
     'https://api.certspotter.com/v1/issuances?domain=' + encodeURIComponent(domain) + '&include_subdomains=true&expand=dns_names',
     'https://crt.sh/?q=' + encodeURIComponent('%.' + domain) + '&output=json',
@@ -53,12 +91,19 @@ export async function ctSubdomains(domain: string): Promise<string[] | null> {
       if (status !== 200) continue;
       answered = true;
       const names = extractNames(text, domain);
-      if (names.length > 0) return names;
+      if (names.length > 0) {
+        await writeCache(key, names, DAY);
+        return names;
+      }
     } catch {
       continue;
     }
   }
-  return answered ? [] : null;
+  if (answered) {
+    await writeCache(key, [], 3 * HOUR);
+    return [];
+  }
+  return null;
 }
 
 export interface Rdap {
@@ -67,11 +112,20 @@ export interface Rdap {
 }
 
 export async function rdapDomain(domain: string): Promise<Rdap | null> {
+  const key = 'rdap:' + domain;
+  const hit = await readCache<Rdap | { none: true }>(key);
+  if (hit !== undefined) return 'none' in hit ? null : hit;
+
   try {
     const res = await fetch('https://rdap.org/domain/' + encodeURIComponent(domain), {
       headers: { 'user-agent': UA, accept: 'application/rdap+json, application/json' },
       signal: AbortSignal.timeout(6000),
     });
+    if (res.status === 404) {
+      void res.body?.cancel();
+      await writeCache(key, { none: true }, DAY);
+      return null;
+    }
     if (res.status !== 200) {
       void res.body?.cancel();
       return null;
@@ -80,10 +134,12 @@ export async function rdapDomain(domain: string): Promise<Rdap | null> {
     const events = Array.isArray(j.events) ? (j.events as { eventAction?: string; eventDate?: string }[]) : [];
     const expiry = events.find((e) => String(e.eventAction).toLowerCase() === 'expiration');
     const parsed = expiry?.eventDate ? Date.parse(expiry.eventDate) : NaN;
-    return {
+    const result: Rdap = {
       expires: Number.isFinite(parsed) ? parsed : null,
       statuses: Array.isArray(j.status) ? (j.status as unknown[]).map((s) => String(s).toLowerCase()) : [],
     };
+    await writeCache(key, result, 12 * HOUR);
+    return result;
   } catch {
     return null;
   }
@@ -96,6 +152,11 @@ export interface InternetDb {
 }
 
 export async function internetDb(ip: string): Promise<InternetDb | null> {
+  if (!/^[0-9.]{7,15}$/.test(ip)) return null;
+  const key = 'idb:' + ip;
+  const hit = await readCache<InternetDb>(key);
+  if (hit !== undefined) return hit;
+
   try {
     const res = await fetch('https://internetdb.shodan.io/' + encodeURIComponent(ip), {
       headers: { 'user-agent': UA },
@@ -103,7 +164,9 @@ export async function internetDb(ip: string): Promise<InternetDb | null> {
     });
     if (res.status === 404) {
       void res.body?.cancel();
-      return { ports: [], vulns: [], tags: [] };
+      const empty: InternetDb = { ports: [], vulns: [], tags: [] };
+      await writeCache(key, empty, DAY);
+      return empty;
     }
     if (res.status !== 200) {
       void res.body?.cancel();
@@ -111,11 +174,13 @@ export async function internetDb(ip: string): Promise<InternetDb | null> {
     }
     const j = JSON.parse(await readCapped(res, 100000)) as { ports?: unknown; vulns?: unknown; tags?: unknown };
     const list = (v: unknown) => (Array.isArray(v) ? v : []);
-    return {
+    const result: InternetDb = {
       ports: list(j.ports).map(Number).filter((n) => Number.isInteger(n)),
       vulns: list(j.vulns).map((v) => String(v).slice(0, 30)),
       tags: list(j.tags).map((t) => String(t).toLowerCase()),
     };
+    await writeCache(key, result, DAY);
+    return result;
   } catch {
     return null;
   }
